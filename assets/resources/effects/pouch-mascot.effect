@@ -1,0 +1,79 @@
+CCEffect %{
+  techniques:
+  - name: transparent
+    passes:
+    - vert: mascot-vs:vert
+      frag: mascot-fs:frag
+      rasterizerState:
+        cullMode: none
+      depthStencilState:
+        depthTest: true
+        depthWrite: false
+      blendState:
+        targets:
+        - blend: true
+          blendSrc: src_alpha
+          blendDst: one_minus_src_alpha
+          blendSrcAlpha: src_alpha
+          blendDstAlpha: one_minus_src_alpha
+      properties:
+        mainTexture: { value: white }
+        tintColor:   { value: [1.0, 1.0, 1.0, 1.0] }
+        hueParams:   { value: [0.0, 0.0, 0.0, 0.0] }
+}%
+
+CCProgram mascot-vs %{
+  precision highp float;
+  #include <legacy/input>
+  #include <builtin/uniforms/cc-global>
+  #include <legacy/decode-base>
+  #include <legacy/local-batch>
+
+  out vec2 v_uv;
+
+  vec4 vert () {
+    vec4 position;
+    CCVertInput(position);
+
+    mat4 matWorld;
+    CCGetWorldMatrix(matWorld);
+    v_uv = a_texCoord;
+
+    return cc_matProj * (cc_matView * matWorld) * position;
+  }
+}%
+
+CCProgram mascot-fs %{
+  precision highp float;
+  #include <legacy/output>
+
+  in vec2 v_uv;
+
+  uniform sampler2D mainTexture;
+  uniform MascotUniforms {
+    vec4 tintColor;
+    vec4 hueParams; // x: hueShiftDeg, y: shadowMode (1 = solid black drop shadow)
+  };
+
+  // Rodrigues RGB rotation matching CSS filter: hue-rotate(deg)
+  vec3 hueRotate(vec3 col, float deg) {
+    float rad = radians(deg);
+    float c = cos(rad);
+    float s = sin(rad);
+    vec3 k = vec3(0.577350269); // normalize(vec3(1.0))
+    return col * c + cross(k, col) * s + k * dot(k, col) * (1.0 - c);
+  }
+
+  vec4 frag () {
+    vec4 tex = texture(mainTexture, v_uv);
+    float alpha = tex.a * tintColor.a;
+    if (alpha < 0.004) discard;
+
+    if (hueParams.y > 0.5) {
+      return CCFragOutput(vec4(0.0, 0.0, 0.0, alpha));
+    }
+
+    vec3 shifted = clamp(hueRotate(tex.rgb, hueParams.x), 0.0, 1.0) * tintColor.rgb;
+    return CCFragOutput(vec4(shifted, alpha));
+  }
+}%

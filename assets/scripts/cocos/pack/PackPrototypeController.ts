@@ -1,0 +1,697 @@
+import {
+    _decorator,
+    Button,
+    Camera,
+    Color,
+    Component,
+    EffectAsset,
+    EventMouse,
+    EventTouch,
+    Graphics,
+    ImageAsset,
+    Input,
+    Label,
+    Layers,
+    Material,
+    Mesh,
+    MeshRenderer,
+    Node,
+    Texture2D,
+    UITransform,
+    Vec2,
+    Vec3,
+    Widget,
+    director,
+    game,
+    input,
+    resources,
+    utils,
+} from 'cc';
+import {
+    PackMotionController,
+    type PackViewMode,
+    type PointerInputState,
+} from '../../core/pack/PackMotionController';
+import { PACK_THEMES } from '../../core/pack/PackThemeData';
+import { PackView } from './PackView';
+
+const { ccclass } = _decorator;
+
+type StageLightMode = 'dark' | 'day';
+
+interface DebugHook {
+    setTheme: (index: number) => void;
+    setGodPack: (enabled: boolean) => void;
+    setLightMode: (mode: StageLightMode) => void;
+    setViewMode: (mode: PackViewMode) => void;
+    setReducedMotion: (enabled: boolean) => void;
+    replayIntro: () => void;
+    setPointerNormalized: (nx: number, ny: number, inside: boolean) => void;
+    getStats: () => {
+        fps: number;
+        avgFrameMs: number;
+        drawCalls: number;
+        meshCount: number;
+        theme: string;
+        godPack: boolean;
+        lightMode: StageLightMode;
+        viewMode: PackViewMode;
+        reducedMotion: boolean;
+        stageState: string;
+        eulerDeg: [number, number, number];
+    };
+}
+
+/**
+ * Scene entry controller for `PackPrototype.scene`.
+ * Manages procedural stage backdrop, ground shadow, mouse/touch tracking,
+ * motion controller stepping, and compact prototype verification controls.
+ */
+@ccclass('PackPrototypeController')
+export class PackPrototypeController extends Component {
+    private motion = new PackMotionController();
+    private packView: PackView | null = null;
+    private mainCamera: Camera | null = null;
+    private backdropMat: Material | null = null;
+    private backdropMesh: Mesh | null = null;
+    private darkBackdropTex: Texture2D | null = null;
+    private lightBackdropTex: Texture2D | null = null;
+    private shadowNode: Node | null = null;
+    private shadowMesh: Mesh | null = null;
+    private shadowMat: Material | null = null;
+    private shadowTex: Texture2D | null = null;
+
+    private lightMode: StageLightMode = 'dark';
+    private viewMode: PackViewMode = 'interactive';
+    private reducedMotion = false;
+
+    private readonly pointer: PointerInputState = {
+        nx: 0,
+        ny: 0,
+        relX: 0,
+        relY: 0,
+        inside: false,
+    };
+    private readonly tmpVec2 = new Vec2();
+    private readonly tmpScale = new Vec3(1, 1, 1);
+    private readonly tmpPos = new Vec3();
+
+    private statsLabel: Label | null = null;
+    private statusLabel: Label | null = null;
+    private godBtnLabel: Label | null = null;
+    private lightBtnLabel: Label | null = null;
+    private motionBtnLabel: Label | null = null;
+    private themeButtons: Array<{ bg: Graphics; label: Label }> = [];
+    private viewButtons: Map<PackViewMode, Graphics> = new Map();
+
+    private fpsFrames = 0;
+    private fpsAccumSec = 0;
+    private measuredFps = 60;
+    private measuredFrameMs = 16.7;
+    private lastPoseEuler: [number, number, number] = [0, 0, 0];
+
+    start(): void {
+        const scene = this.node.scene;
+        const camNode = scene?.getChildByName('MainCamera') ?? scene?.getChildByName('Main Camera') ?? null;
+        this.mainCamera = camNode?.getComponent(Camera) ?? null;
+        if (this.mainCamera) {
+            this.mainCamera.node.setPosition(0, -0.06, 4.9);
+            this.mainCamera.node.setRotationFromEuler(0, 0, 0);
+            this.mainCamera.fov = 45;
+            this.mainCamera.near = 0.2;
+            this.mainCamera.far = 100;
+        }
+
+        const stageNode = scene?.getChildByName('Stage') ?? this.createChildNode(scene ?? this.node, 'Stage');
+        this.buildStageBackdrop(stageNode);
+        this.buildDebugUi();
+        this.bindInputs();
+        this.loadAssetsAndBuildPack(scene ?? this.node);
+        this.registerDebugHook();
+    }
+
+    onDestroy(): void {
+        input.off(Input.EventType.MOUSE_MOVE, this.onMouseMove, this);
+        input.off(Input.EventType.TOUCH_START, this.onTouchActive, this);
+        input.off(Input.EventType.TOUCH_MOVE, this.onTouchActive, this);
+        input.off(Input.EventType.TOUCH_END, this.onTouchEnd, this);
+        input.off(Input.EventType.TOUCH_CANCEL, this.onTouchEnd, this);
+        game.canvas?.removeEventListener('mouseleave', this.onCanvasLeave);
+
+        this.packView?.destroy();
+        this.shadowMesh?.destroy();
+        this.shadowMat?.destroy();
+        this.shadowTex?.destroy();
+        this.backdropMesh?.destroy();
+        this.backdropMat?.destroy();
+        this.darkBackdropTex?.destroy();
+        this.lightBackdropTex?.destroy();
+    }
+
+    update(dt: number): void {
+        if (!this.packView) return;
+
+        const state = this.motion.update(dt, this.pointer, this.viewMode, this.reducedMotion);
+        this.packView.applyMotionState(state);
+        this.lastPoseEuler = state.eulerDeg;
+
+        // Ground shadow follows pack horizontal drift & hover scale (`main.js:2203-2206`)
+        if (this.shadowNode) {
+            this.tmpPos.set(state.position[0], -1.14, -0.02);
+            this.shadowNode.setPosition(this.tmpPos);
+            const s = 1 - state.position[1] * 0.35;
+            this.tmpScale.set(s, s, 1);
+            this.shadowNode.setScale(this.tmpScale);
+        }
+
+        // Periodic stats update (every ~0.4s)
+        this.fpsFrames++;
+        this.fpsAccumSec += dt;
+        if (this.fpsAccumSec >= 0.4) {
+            this.measuredFps = Math.round(this.fpsFrames / this.fpsAccumSec);
+            this.measuredFrameMs = (this.fpsAccumSec / this.fpsFrames) * 1000;
+            this.fpsFrames = 0;
+            this.fpsAccumSec = 0;
+            this.refreshStatsLabel();
+        }
+    }
+
+    private loadAssetsAndBuildPack(sceneRoot: Node): void {
+        let foilEffect: EffectAsset | null = null;
+        let mascotEffect: EffectAsset | null = null;
+        let mascotTexture: Texture2D | null = null;
+
+        const tryAssemble = () => {
+            if (!foilEffect || !mascotEffect || !mascotTexture || this.packView) return;
+            const packParent = sceneRoot.getChildByName('PackRootAnchor') ?? sceneRoot;
+            this.packView = new PackView(packParent, {
+                foilEffect,
+                mascotEffect,
+                mascotTexture,
+            });
+            this.motion.triggerIntro(this.reducedMotion);
+            this.refreshUiLabels();
+            this.refreshStatsLabel();
+        };
+
+        resources.load('effects/pouch-foil', EffectAsset, (err, asset) => {
+            if (err) {
+                console.error('Failed to load effects/pouch-foil:', err);
+                return;
+            }
+            foilEffect = asset;
+            tryAssemble();
+        });
+
+        resources.load('effects/pouch-mascot', EffectAsset, (err, asset) => {
+            if (err) {
+                console.error('Failed to load effects/pouch-mascot:', err);
+                return;
+            }
+            mascotEffect = asset;
+            tryAssemble();
+        });
+
+        resources.load('textures/mascot/texture', Texture2D, (err, asset) => {
+            if (err) {
+                console.error('Failed to load textures/mascot/texture:', err);
+                return;
+            }
+            mascotTexture = asset;
+            tryAssemble();
+        });
+    }
+
+    private buildStageBackdrop(stageNode: Node): void {
+        // Simple self-made dark & light backdrop textures rendered behind the 3D pack (`z = -5`)
+        this.darkBackdropTex = this.createBackdropTexture('dark');
+        this.lightBackdropTex = this.createBackdropTexture('day');
+
+        const bgW = 18;
+        const bgH = 12;
+        this.backdropMesh = utils.MeshUtils.createMesh({
+            positions: [
+                -bgW * 0.5, +bgH * 0.5, 0,
+                -bgW * 0.5, -bgH * 0.5, 0,
+                +bgW * 0.5, -bgH * 0.5, 0,
+                +bgW * 0.5, +bgH * 0.5, 0,
+            ],
+            normals: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
+            uvs: [0, 0, 0, 1, 1, 1, 1, 0],
+            indices: [0, 1, 2, 0, 2, 3],
+            minPos: new Vec3(-bgW * 0.5, -bgH * 0.5, -0.01),
+            maxPos: new Vec3(bgW * 0.5, bgH * 0.5, 0.01),
+        });
+        this.backdropMat = new Material();
+        this.backdropMat.initialize({
+            effectName: 'builtin-unlit',
+            defines: { USE_TEXTURE: true },
+        });
+        this.backdropMat.setProperty('mainTexture', this.darkBackdropTex);
+        this.backdropMat.setProperty('mainColor', Color.WHITE);
+
+        const bgNode = new Node('StageBackdrop3D');
+        bgNode.parent = stageNode;
+        bgNode.setPosition(0, 0, -5);
+        const bgMr = bgNode.addComponent(MeshRenderer);
+        bgMr.mesh = this.backdropMesh;
+        bgMr.setSharedMaterial(this.backdropMat, 0);
+        bgMr.shadowCastingMode = 0;
+        bgMr.receiveShadow = 0;
+
+        // 3D MainCamera renders first (clearing color & depth), UI Canvas Camera renders on top (depth only)
+        if (this.mainCamera) {
+            this.mainCamera.clearFlags = Camera.ClearFlag.SOLID_COLOR | Camera.ClearFlag.DEPTH | Camera.ClearFlag.STENCIL;
+            this.mainCamera.clearColor = new Color(7, 11, 9, 255);
+            this.mainCamera.priority = 0;
+        }
+        const uiCam = this.node.getComponentInChildren(Camera);
+        if (uiCam) {
+            uiCam.priority = 1073741824;
+            uiCam.clearFlags = Camera.ClearFlag.DEPTH_ONLY;
+        }
+
+        // Ground shadow mesh in 3D Stage
+        this.shadowTex = this.createGroundShadowTexture();
+        this.shadowMesh = utils.MeshUtils.createMesh({
+            positions: [
+                -0.8, 0, -0.22,
+                -0.8, 0, +0.22,
+                +0.8, 0, +0.22,
+                +0.8, 0, -0.22,
+            ],
+            normals: [0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0],
+            uvs: [0, 0, 0, 1, 1, 1, 1, 0],
+            indices: [0, 1, 2, 0, 2, 3],
+            minPos: new Vec3(-0.8, -0.01, -0.22),
+            maxPos: new Vec3(0.8, 0.01, 0.22),
+        });
+        this.shadowMat = new Material();
+        this.shadowMat.initialize({
+            effectName: 'builtin-unlit',
+            technique: 1, // transparent
+            defines: { USE_TEXTURE: true },
+        });
+        this.shadowMat.setProperty('mainTexture', this.shadowTex);
+        this.shadowMat.setProperty('mainColor', Color.WHITE);
+
+        this.shadowNode = new Node('GroundShadow');
+        this.shadowNode.parent = stageNode;
+        this.shadowNode.setPosition(0, -1.14, -0.02);
+        const mr = this.shadowNode.addComponent(MeshRenderer);
+        mr.mesh = this.shadowMesh;
+        mr.setSharedMaterial(this.shadowMat, 0);
+        mr.shadowCastingMode = 0;
+        mr.receiveShadow = 0;
+    }
+
+    private createBackdropTexture(mode: StageLightMode): Texture2D {
+        const w = 512;
+        const h = 512;
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d')!;
+
+        if (mode === 'dark') {
+            ctx.fillStyle = '#070b09';
+            ctx.fillRect(0, 0, w, h);
+
+            // Soft radial studio glow
+            const glow = ctx.createRadialGradient(w * 0.5, h * 0.44, 10, w * 0.5, h * 0.44, w * 0.52);
+            glow.addColorStop(0, 'rgba(130, 185, 160, 0.22)');
+            glow.addColorStop(0.5, 'rgba(30, 62, 48, 0.14)');
+            glow.addColorStop(1, 'rgba(7, 11, 9, 0)');
+            ctx.fillStyle = glow;
+            ctx.fillRect(0, 0, w, h);
+
+            // Overhead spotlight cone
+            const spot = ctx.createLinearGradient(0, 0, 0, h * 0.72);
+            spot.addColorStop(0, 'rgba(220, 245, 232, 0.18)');
+            spot.addColorStop(1, 'rgba(220, 245, 232, 0)');
+            ctx.fillStyle = spot;
+            ctx.beginPath();
+            ctx.moveTo(w * 0.46, 0);
+            ctx.lineTo(w * 0.54, 0);
+            ctx.lineTo(w * 0.76, h * 0.72);
+            ctx.lineTo(w * 0.24, h * 0.72);
+            ctx.closePath();
+            ctx.fill();
+        } else {
+            ctx.fillStyle = '#edf0ee';
+            ctx.fillRect(0, 0, w, h);
+
+            const glow = ctx.createRadialGradient(w * 0.5, h * 0.36, 12, w * 0.5, h * 0.36, w * 0.62);
+            glow.addColorStop(0, 'rgba(255, 255, 255, 0.96)');
+            glow.addColorStop(0.65, 'rgba(235, 239, 236, 0.45)');
+            glow.addColorStop(1, 'rgba(210, 216, 212, 0.85)');
+            ctx.fillStyle = glow;
+            ctx.fillRect(0, 0, w, h);
+        }
+
+        // Subtle architectural vertical ribs (simple procedural placeholder)
+        ctx.fillStyle = mode === 'dark' ? 'rgba(255, 255, 255, 0.024)' : 'rgba(20, 32, 26, 0.03)';
+        for (let x = 0; x < w; x += 12) {
+            const edgeFactor = Math.abs(x / w - 0.5) * 2;
+            if (edgeFactor > 0.32) {
+                ctx.fillRect(x, 0, 2, h);
+            }
+        }
+
+        const tex = new Texture2D();
+        tex.image = new ImageAsset(canvas);
+        tex.setFilters(Texture2D.Filter.LINEAR, Texture2D.Filter.LINEAR);
+        tex.setWrapMode(Texture2D.WrapMode.CLAMP_TO_EDGE, Texture2D.WrapMode.CLAMP_TO_EDGE);
+        return tex;
+    }
+
+    private createGroundShadowTexture(): Texture2D {
+        const w = 256;
+        const h = 128;
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d')!;
+        const g = ctx.createRadialGradient(w * 0.5, h * 0.5, 4, w * 0.5, h * 0.5, w * 0.48);
+        g.addColorStop(0, 'rgba(0, 0, 0, 0.68)');
+        g.addColorStop(0.55, 'rgba(0, 0, 0, 0.28)');
+        g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, w, h);
+        const tex = new Texture2D();
+        tex.image = new ImageAsset(canvas);
+        tex.setFilters(Texture2D.Filter.LINEAR, Texture2D.Filter.LINEAR);
+        return tex;
+    }
+
+    private bindInputs(): void {
+        input.on(Input.EventType.MOUSE_MOVE, this.onMouseMove, this);
+        input.on(Input.EventType.TOUCH_START, this.onTouchActive, this);
+        input.on(Input.EventType.TOUCH_MOVE, this.onTouchActive, this);
+        input.on(Input.EventType.TOUCH_END, this.onTouchEnd, this);
+        input.on(Input.EventType.TOUCH_CANCEL, this.onTouchEnd, this);
+        game.canvas?.addEventListener('mouseleave', this.onCanvasLeave);
+    }
+
+    private readonly onCanvasLeave = (): void => {
+        this.pointer.inside = false;
+    };
+
+    private onMouseMove(event: EventMouse): void {
+        event.getUILocation(this.tmpVec2);
+        this.updatePointerFromUiLocation(this.tmpVec2.x, this.tmpVec2.y);
+    }
+
+    private onTouchActive(event: EventTouch): void {
+        event.getUILocation(this.tmpVec2);
+        this.updatePointerFromUiLocation(this.tmpVec2.x, this.tmpVec2.y);
+    }
+
+    private onTouchEnd(): void {
+        this.pointer.inside = false;
+    }
+
+    private updatePointerFromUiLocation(uiX: number, uiY: number): void {
+        const uiTrans = this.node.getComponent(UITransform);
+        const w = uiTrans?.width || 1280;
+        const h = uiTrans?.height || 720;
+        const nx = (uiX / w) * 2 - 1;
+        // Cocos UI Y is bottom-up; CSS ny is top-down (-1 at top, +1 at bottom)
+        const ny = 1 - (uiY / h) * 2;
+        this.pointer.nx = nx;
+        this.pointer.ny = ny;
+        this.pointer.relX = nx * (w / h);
+        this.pointer.relY = ny;
+        this.pointer.inside = true;
+    }
+
+    private buildDebugUi(): void {
+        const controls = new Node('PrototypeControls');
+        controls.layer = Layers.Enum.UI_2D;
+        controls.parent = this.node;
+        const ctrlTrans = controls.addComponent(UITransform);
+        ctrlTrans.setContentSize(1280, 720);
+        const ctrlWidget = controls.addComponent(Widget);
+        ctrlWidget.isAlignTop = ctrlWidget.isAlignBottom = ctrlWidget.isAlignLeft = ctrlWidget.isAlignRight = true;
+        ctrlWidget.top = ctrlWidget.bottom = ctrlWidget.left = ctrlWidget.right = 0;
+
+        // Top-left header + live baseline metrics
+        const topPanel = new Node('TopStatus');
+        topPanel.layer = Layers.Enum.UI_2D;
+        topPanel.parent = controls;
+        topPanel.addComponent(UITransform).setContentSize(520, 64);
+        const topW = topPanel.addComponent(Widget);
+        topW.isAlignTop = true;
+        topW.isAlignLeft = true;
+        topW.top = 14;
+        topW.left = 18;
+
+        this.statusLabel = this.makeText(topPanel, 'Status', 'PRISM · S2.1 Pack Prototype', 0, 14, 22, 'left');
+        this.statsLabel = this.makeText(topPanel, 'Stats', 'FPS: -- | DC: --', 0, -16, 16, 'left');
+
+        // Bottom dock (compact 2-row controls aligned safely for desktop & mobile viewports)
+        const dock = new Node('ControlsDock');
+        dock.layer = Layers.Enum.UI_2D;
+        dock.parent = controls;
+        dock.addComponent(UITransform).setContentSize(760, 96);
+        const dockW = dock.addComponent(Widget);
+        dockW.isAlignBottom = true;
+        dockW.isAlignHorizontalCenter = true;
+        dockW.bottom = 14;
+        const canvasW = this.node.getComponent(UITransform)?.width || 1280;
+        if (canvasW < 780) {
+            const s = Math.max(0.46, (canvasW - 16) / 760);
+            dock.setScale(s, s, 1);
+        }
+
+        // Row 1: 6 Themes
+        const row1Y = 24;
+        const themeSpacing = 98;
+        const themeStartX = -((PACK_THEMES.length - 1) * themeSpacing) * 0.5;
+        this.themeButtons = PACK_THEMES.map((t, idx) => {
+            const btn = this.makeButton(dock, `Theme_${t.name}`, themeStartX + idx * themeSpacing, row1Y, 90, 32, t.name, () => {
+                this.packView?.setTheme(idx);
+                this.refreshUiLabels();
+            });
+            return { bg: btn.bg, label: btn.label };
+        });
+
+        // Row 2: God Pack, Stage Light, Replay Intro, Views, Reduced Motion
+        const row2Y = -20;
+        const godBtn = this.makeButton(dock, 'GodPackBtn', -265, row2Y, 96, 32, 'God: OFF', () => {
+            if (!this.packView) return;
+            this.packView.setGodPack(!this.packView.getGodPack());
+            this.refreshUiLabels();
+        });
+        this.godBtnLabel = godBtn.label;
+
+        const lightBtn = this.makeButton(dock, 'LightBtn', -162, row2Y, 96, 32, 'Stage: Dark', () => {
+            this.setLightMode(this.lightMode === 'dark' ? 'day' : 'dark');
+        });
+        this.lightBtnLabel = lightBtn.label;
+
+        this.makeButton(dock, 'IntroBtn', -62, row2Y, 90, 32, 'Intro', () => {
+            this.viewMode = 'interactive';
+            this.packView?.regenerateCreases();
+            this.motion.triggerIntro(this.reducedMotion);
+            this.refreshUiLabels();
+        });
+
+        const views: Array<{ mode: PackViewMode; label: string; x: number }> = [
+            { mode: 'interactive', label: 'Free', x: 26 },
+            { mode: 'front', label: 'Front', x: 96 },
+            { mode: 'side', label: 'Side', x: 166 },
+            { mode: 'back', label: 'Back', x: 236 },
+        ];
+        for (const v of views) {
+            const b = this.makeButton(dock, `View_${v.mode}`, v.x, row2Y, 64, 32, v.label, () => {
+                this.viewMode = v.mode;
+                this.refreshUiLabels();
+            });
+            this.viewButtons.set(v.mode, b.bg);
+        }
+
+        const motionBtn = this.makeButton(dock, 'MotionBtn', 318, row2Y, 86, 32, 'Motion: Full', () => {
+            this.reducedMotion = !this.reducedMotion;
+            this.refreshUiLabels();
+        });
+        this.motionBtnLabel = motionBtn.label;
+    }
+
+    private setLightMode(mode: StageLightMode): void {
+        this.lightMode = mode;
+        if (this.backdropMat) {
+            this.backdropMat.setProperty('mainTexture', mode === 'dark' ? this.darkBackdropTex : this.lightBackdropTex);
+        }
+        if (this.mainCamera) {
+            this.mainCamera.clearColor = mode === 'dark' ? new Color(7, 11, 9, 255) : new Color(237, 240, 238, 255);
+        }
+        this.refreshUiLabels();
+    }
+
+    private refreshUiLabels(): void {
+        const isGod = this.packView?.getGodPack() ?? false;
+        const theme = this.packView?.getTheme();
+        const themeIdx = this.packView?.getThemeIndex() ?? 0;
+
+        if (this.statusLabel && theme) {
+            this.statusLabel.string = `PRISM · ${theme.name} (${theme.code})${isGod ? ' · GOD PACK' : ''}`;
+            this.statusLabel.color = this.lightMode === 'dark' ? Color.WHITE : new Color(20, 24, 22, 255);
+        }
+        if (this.statsLabel) {
+            this.statsLabel.color = this.lightMode === 'dark' ? new Color(200, 215, 206, 255) : new Color(64, 72, 68, 255);
+        }
+        if (this.godBtnLabel) {
+            this.godBtnLabel.string = isGod ? 'God: ON' : 'God: OFF';
+        }
+        if (this.lightBtnLabel) {
+            this.lightBtnLabel.string = this.lightMode === 'dark' ? 'Stage: Dark' : 'Stage: Light';
+        }
+        if (this.motionBtnLabel) {
+            this.motionBtnLabel.string = this.reducedMotion ? 'Motion: Min' : 'Motion: Full';
+        }
+
+        for (let i = 0; i < this.themeButtons.length; i++) {
+            const active = i === themeIdx && !isGod;
+            this.paintButtonBg(this.themeButtons[i].bg, 90, 32, active);
+        }
+        for (const [mode, bg] of this.viewButtons.entries()) {
+            this.paintButtonBg(bg, 64, 32, mode === this.viewMode);
+        }
+    }
+
+    private refreshStatsLabel(): void {
+        if (!this.statsLabel) return;
+        const drawCalls = director.root?.device?.numDrawCalls ?? 0;
+        const meshCount = this.packView?.getMeshCount() ?? 0;
+        this.statsLabel.string = `FPS: ${this.measuredFps} (${this.measuredFrameMs.toFixed(1)}ms) | DrawCalls: ${drawCalls} | Meshes: ${meshCount}`;
+    }
+
+    private makeText(
+        parent: Node,
+        name: string,
+        text: string,
+        x: number,
+        y: number,
+        size: number,
+        align: 'left' | 'center',
+    ): Label {
+        const node = new Node(name);
+        node.layer = Layers.Enum.UI_2D;
+        node.parent = parent;
+        node.setPosition(x, y, 0);
+        const ui = node.addComponent(UITransform);
+        ui.setContentSize(500, size + 12);
+        if (align === 'left') {
+            ui.setAnchorPoint(0, 0.5);
+            node.setPosition(-250, y, 0);
+        }
+        const label = node.addComponent(Label);
+        label.string = text;
+        label.fontSize = size;
+        label.lineHeight = size + 6;
+        label.horizontalAlign = align === 'left' ? Label.HorizontalAlign.LEFT : Label.HorizontalAlign.CENTER;
+        label.color = Color.WHITE;
+        return label;
+    }
+
+    private makeButton(
+        parent: Node,
+        name: string,
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        text: string,
+        onClick: () => void,
+    ): { node: Node; bg: Graphics; label: Label } {
+        const node = new Node(name);
+        node.layer = Layers.Enum.UI_2D;
+        node.parent = parent;
+        node.setPosition(x, y, 0);
+        node.addComponent(UITransform).setContentSize(w, h);
+        const bg = node.addComponent(Graphics);
+        this.paintButtonBg(bg, w, h, false);
+        node.addComponent(Button);
+        node.on(Button.EventType.CLICK, onClick, this);
+
+        const lblNode = new Node(`${name}_Label`);
+        lblNode.layer = Layers.Enum.UI_2D;
+        lblNode.parent = node;
+        lblNode.addComponent(UITransform).setContentSize(w - 8, h);
+        const label = lblNode.addComponent(Label);
+        label.string = text;
+        label.fontSize = 13;
+        label.lineHeight = 16;
+        label.horizontalAlign = Label.HorizontalAlign.CENTER;
+        label.verticalAlign = Label.VerticalAlign.CENTER;
+        label.color = Color.WHITE;
+
+        return { node, bg, label };
+    }
+
+    private paintButtonBg(g: Graphics, w: number, h: number, active: boolean): void {
+        g.clear();
+        g.fillColor = active ? new Color(36, 132, 78, 235) : new Color(22, 28, 25, 210);
+        g.strokeColor = active ? new Color(116, 236, 168, 255) : new Color(255, 255, 255, 70);
+        g.lineWidth = 1.5;
+        g.roundRect(-w * 0.5, -h * 0.5, w, h, 8);
+        g.fill();
+        g.stroke();
+    }
+
+    private createChildNode(parent: Node, name: string): Node {
+        const n = new Node(name);
+        n.parent = parent;
+        return n;
+    }
+
+    private registerDebugHook(): void {
+        const hook: DebugHook = {
+            setTheme: (idx: number) => {
+                this.packView?.setTheme(idx);
+                this.refreshUiLabels();
+            },
+            setGodPack: (enabled: boolean) => {
+                this.packView?.setGodPack(enabled);
+                this.refreshUiLabels();
+            },
+            setLightMode: (mode: StageLightMode) => this.setLightMode(mode),
+            setViewMode: (mode: PackViewMode) => {
+                this.viewMode = mode;
+                this.refreshUiLabels();
+            },
+            setReducedMotion: (enabled: boolean) => {
+                this.reducedMotion = enabled;
+                this.refreshUiLabels();
+            },
+            replayIntro: () => {
+                this.viewMode = 'interactive';
+                this.packView?.regenerateCreases();
+                this.motion.triggerIntro(this.reducedMotion);
+                this.refreshUiLabels();
+            },
+            setPointerNormalized: (nx: number, ny: number, inside: boolean) => {
+                this.pointer.nx = nx;
+                this.pointer.ny = ny;
+                this.pointer.relX = nx;
+                this.pointer.relY = ny;
+                this.pointer.inside = inside;
+            },
+            getStats: () => ({
+                fps: this.measuredFps,
+                avgFrameMs: Number(this.measuredFrameMs.toFixed(2)),
+                drawCalls: director.root?.device?.numDrawCalls ?? 0,
+                meshCount: this.packView?.getMeshCount() ?? 0,
+                theme: this.packView?.getTheme().name ?? 'NONE',
+                godPack: this.packView?.getGodPack() ?? false,
+                lightMode: this.lightMode,
+                viewMode: this.viewMode,
+                reducedMotion: this.reducedMotion,
+                stageState: this.motion.getStageState(),
+                eulerDeg: this.lastPoseEuler,
+            }),
+        };
+        (globalThis as unknown as { __PRISM_PACK_DEBUG__?: DebugHook }).__PRISM_PACK_DEBUG__ = hook;
+    }
+}

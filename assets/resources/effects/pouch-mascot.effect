@@ -5,7 +5,7 @@ CCEffect %{
     - vert: mascot-vs:vert
       frag: mascot-fs:frag
       rasterizerState:
-        cullMode: none
+        cullMode: back
       depthStencilState:
         depthTest: true
         depthWrite: false
@@ -17,9 +17,15 @@ CCEffect %{
           blendSrcAlpha: src_alpha
           blendDstAlpha: one_minus_src_alpha
       properties:
-        mainTexture: { value: white }
-        tintColor:   { value: [1.0, 1.0, 1.0, 1.0] }
-        hueParams:   { value: [0.0, 0.0, 0.0, 0.0] }
+        mainTexture:  { value: white }
+        eyeTexture:   { value: white }
+        mouthTexture: { value: white }
+        tintColor:    { value: [1.0, 1.0, 1.0, 1.0] }
+        hueParams:    { value: [0.0, 0.42, 0.04, 0.0] }
+        eyeLeftRect:  { value: [0.375, 0.455, 0.074, 0.08732] }
+        eyeRightRect: { value: [0.545, 0.445, 0.074, 0.08732] }
+        mouthRect:    { value: [0.462, 0.525, 0.072, 0.036] }
+        exprParams:   { value: [0.0, 0.0, 1.0, 0.0] }
 }%
 
 CCProgram mascot-vs %{
@@ -50,9 +56,16 @@ CCProgram mascot-fs %{
   in vec2 v_uv;
 
   uniform sampler2D mainTexture;
+  uniform sampler2D eyeTexture;
+  uniform sampler2D mouthTexture;
+
   uniform MascotUniforms {
     vec4 tintColor;
-    vec4 hueParams; // x: hueShiftDeg, y: shadowMode (1 = solid black drop shadow)
+    vec4 hueParams;    // x: hueShiftDeg, y: shadowAlpha, z: shadowOffsetY, w: unused
+    vec4 eyeLeftRect;  // x, y, w, h in mascot-slot UV
+    vec4 eyeRightRect; // x, y, w, h in mascot-slot UV
+    vec4 mouthRect;    // x, y, w, h in mascot-slot UV
+    vec4 exprParams;   // x: pupilUvX, y: pupilUvY, z: eyeScaleY, w: unused
   };
 
   // Rodrigues RGB rotation matching CSS filter: hue-rotate(deg)
@@ -64,16 +77,57 @@ CCProgram mascot-fs %{
     return col * c + cross(k, col) * s + k * dot(k, col) * (1.0 - c);
   }
 
-  vec4 frag () {
-    vec4 tex = texture(mainTexture, v_uv);
-    float alpha = tex.a * tintColor.a;
-    if (alpha < 0.004) discard;
-
-    if (hueParams.y > 0.5) {
-      return CCFragOutput(vec4(0.0, 0.0, 0.0, alpha));
+  vec4 alphaOver(vec4 dst, vec4 src) {
+    float outA = src.a + dst.a * (1.0 - src.a);
+    if (outA < 1e-4) {
+      return vec4(0.0);
     }
+    vec3 outRgb = (src.rgb * src.a + dst.rgb * dst.a * (1.0 - src.a)) / outA;
+    return vec4(outRgb, outA);
+  }
 
-    vec3 shifted = clamp(hueRotate(tex.rgb, hueParams.x), 0.0, 1.0) * tintColor.rgb;
-    return CCFragOutput(vec4(shifted, alpha));
+  vec4 sampleClamped(sampler2D tex, vec2 uv) {
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+      return vec4(0.0);
+    }
+    return texture(tex, uv);
+  }
+
+  vec4 sampleEye(vec4 rect, vec2 slotUv, vec2 pupilOffset, float eyeScaleY) {
+    vec2 center = rect.xy + rect.zw * 0.5;
+    vec2 d = slotUv - center;
+    d.y /= max(eyeScaleY, 0.02);
+    d -= pupilOffset;
+    vec2 localUv = d / rect.zw + 0.5;
+    return sampleClamped(eyeTexture, localUv);
+  }
+
+  vec4 frag () {
+    // 1. Body drop shadow (`styles.css:861-865`)
+    vec2 shadowUv = v_uv - vec2(0.0, hueParams.z);
+    float shadowMask = sampleClamped(mainTexture, shadowUv).a;
+    vec4 col = vec4(0.0, 0.0, 0.0, shadowMask * hueParams.y);
+
+    // 2. Mascot body with hue-rotate applied ONLY to body (`styles.css:857-859`)
+    vec4 body = texture(mainTexture, v_uv);
+    body.rgb = clamp(hueRotate(body.rgb, hueParams.x), 0.0, 1.0);
+    col = alphaOver(col, body);
+
+    // 3. Left eye (pupil follow + blink scale, original color without hue shift)
+    vec4 eyeL = sampleEye(eyeLeftRect, v_uv, exprParams.xy, exprParams.z);
+    col = alphaOver(col, eyeL);
+
+    // 4. Right eye (pupil follow + blink scale, original color without hue shift)
+    vec4 eyeR = sampleEye(eyeRightRect, v_uv, exprParams.xy, exprParams.z);
+    col = alphaOver(col, eyeR);
+
+    // 5. Mouth (fixed rig rect, unaffected by pupil follow, blink, or hue shift)
+    vec2 mouthUv = (v_uv - mouthRect.xy) / mouthRect.zw;
+    vec4 mouth = sampleClamped(mouthTexture, mouthUv);
+    col = alphaOver(col, mouth);
+
+    col *= tintColor;
+    if (col.a < 0.004) discard;
+    return CCFragOutput(col);
   }
 }%

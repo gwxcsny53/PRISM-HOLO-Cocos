@@ -70,7 +70,8 @@ export interface PackViewAssets {
 
 /**
  * Cocos 3D view for the sealed booster pack: Front, Back (with center fin),
- * continuous rounded Side Gussets, and layered Mascot + Eyes + Mouth rig.
+ * continuous rounded Side Gussets, and a single-quad shader-composited Mascot rig
+ * (body + drop shadow + eyes + mouth) with deterministic alpha order.
  */
 export class PackView {
     public readonly root: Node;
@@ -79,10 +80,7 @@ export class PackView {
     private frontMat: Material;
     private backMat: Material;
     private sideMat: Material;
-    private mascotBodyMat: Material;
-    private mascotShadowMat: Material;
-    private eyeMat: Material;
-    private mouthMat: Material;
+    private mascotMat: Material;
 
     private frontPrintTex: Texture2D;
     private backPrintTex: Texture2D;
@@ -90,17 +88,12 @@ export class PackView {
     private eyeTex: Texture2D;
     private mouthTex: Texture2D;
 
-    private eyeLeftNode: Node;
-    private eyeRightNode: Node;
-    private eyeLeftBasePos = new Vec3();
-    private eyeRightBasePos = new Vec3();
-
     // Scratch vectors to avoid per-frame object allocations
     private readonly tmpPos = new Vec3();
     private readonly tmpEuler = new Vec3();
-    private readonly tmpScale = new Vec3(1, 1, 1);
     private readonly tmpFoilParams = new Vec4();
-    private readonly tmpHueParams = new Vec4();
+    private readonly tmpHueParams = new Vec4(0, 0.42, 0.04, 0);
+    private readonly tmpExprParams = new Vec4(0, 0, 1, 0);
     private readonly tmpBaseColor = new Vec4();
     private readonly tmpHighlightColor = new Vec4();
     private readonly tmpShadowColor = new Vec4();
@@ -122,80 +115,28 @@ export class PackView {
         this.frontPrintTex = PackPrintBuilder.buildFrontPrint(initTheme, this.isGodPack);
         this.backPrintTex = PackPrintBuilder.buildBackPrint(this.isGodPack);
 
-        // Initialize materials
+        // Initialize foil & single-quad composite mascot materials
         this.frontMat = this.createFoilMaterial(assets.foilEffect, false, false, this.frontPrintTex);
         this.backMat = this.createFoilMaterial(assets.foilEffect, true, false, this.backPrintTex);
         this.sideMat = this.createFoilMaterial(assets.foilEffect, false, true, this.frontPrintTex);
-
-        this.mascotShadowMat = this.createMascotMaterial(assets.mascotEffect, assets.mascotTexture, 0.42, true);
-        this.mascotBodyMat = this.createMascotMaterial(assets.mascotEffect, assets.mascotTexture, 1.0, false);
-        this.eyeMat = this.createMascotMaterial(assets.mascotEffect, this.eyeTex, 1.0, false);
-        this.mouthMat = this.createMascotMaterial(assets.mascotEffect, this.mouthTex, 1.0, false);
+        this.mascotMat = this.createCompositeMascotMaterial(assets.mascotEffect, assets.mascotTexture);
 
         // Build procedural pouch meshes
         this.attachMeshNode('Front', buildFrontMesh(this.dims), this.frontMat);
         this.attachMeshNode('Back', buildBackMesh(this.dims), this.backMat);
         this.attachMeshNode('Sides', buildSideGussetMesh(this.dims), this.sideMat);
 
-        // Build mascot rig on the front face (`styles.css:839-883`)
-        const mascotParent = new Node('MascotRig');
-        mascotParent.parent = this.root;
+        // Build single composite mascot quad on the front face (`styles.css:839-883`)
         const mascotSize = this.dims.width * 0.78;
         const mascotCenterY = (0.5 - (0.295 + (0.78 * 0.69) * 0.5)) * this.dims.height;
         const surfaceZ = getPillowSurfaceZ(0.5, 0.564, this.dims);
-        mascotParent.setPosition(0, mascotCenterY, surfaceZ + 0.014);
+        const mascotNode = new Node('MascotQuad');
+        mascotNode.parent = this.root;
+        mascotNode.setPosition(0, mascotCenterY, surfaceZ + 0.012);
 
-        const bodyQuad = createUiUvQuadMesh(mascotSize, mascotSize);
-        this.createdMeshes.push(bodyQuad);
-
-        const shadowNode = new Node('MascotShadow');
-        shadowNode.parent = mascotParent;
-        shadowNode.setPosition(0, -mascotSize * 0.04, -0.006);
-        this.addQuadRenderer(shadowNode, bodyQuad, this.mascotShadowMat);
-
-        const bodyNode = new Node('MascotBody');
-        bodyNode.parent = mascotParent;
-        bodyNode.setPosition(0, 0, 0);
-        this.addQuadRenderer(bodyNode, bodyQuad, this.mascotBodyMat);
-
-        const eyeW = (MASCOT_RIG_CONFIG.eyeLeft.size / 100) * mascotSize;
-        const eyeH = eyeW * 1.18;
-        const eyeQuad = createUiUvQuadMesh(eyeW, eyeH);
-        this.createdMeshes.push(eyeQuad);
-
-        this.eyeLeftBasePos.set(
-            ((MASCOT_RIG_CONFIG.eyeLeft.x + MASCOT_RIG_CONFIG.eyeLeft.size * 0.5) / 100 - 0.5) * mascotSize,
-            (0.5 - (MASCOT_RIG_CONFIG.eyeLeft.y + MASCOT_RIG_CONFIG.eyeLeft.size * 1.18 * 0.5) / 100) * mascotSize,
-            0.004,
-        );
-        this.eyeLeftNode = new Node('EyeLeft');
-        this.eyeLeftNode.parent = mascotParent;
-        this.eyeLeftNode.setPosition(this.eyeLeftBasePos);
-        this.addQuadRenderer(this.eyeLeftNode, eyeQuad, this.eyeMat);
-
-        this.eyeRightBasePos.set(
-            ((MASCOT_RIG_CONFIG.eyeRight.x + MASCOT_RIG_CONFIG.eyeRight.size * 0.5) / 100 - 0.5) * mascotSize,
-            (0.5 - (MASCOT_RIG_CONFIG.eyeRight.y + MASCOT_RIG_CONFIG.eyeRight.size * 1.18 * 0.5) / 100) * mascotSize,
-            0.004,
-        );
-        this.eyeRightNode = new Node('EyeRight');
-        this.eyeRightNode.parent = mascotParent;
-        this.eyeRightNode.setPosition(this.eyeRightBasePos);
-        this.addQuadRenderer(this.eyeRightNode, eyeQuad, this.eyeMat);
-
-        const mouthW = (MASCOT_RIG_CONFIG.mouth.width / 100) * mascotSize;
-        const mouthH = mouthW * 0.5;
-        const mouthQuad = createUiUvQuadMesh(mouthW, mouthH);
-        this.createdMeshes.push(mouthQuad);
-
-        const mouthNode = new Node('Mouth');
-        mouthNode.parent = mascotParent;
-        mouthNode.setPosition(
-            ((MASCOT_RIG_CONFIG.mouth.x + MASCOT_RIG_CONFIG.mouth.width * 0.5) / 100 - 0.5) * mascotSize,
-            (0.5 - (MASCOT_RIG_CONFIG.mouth.y + MASCOT_RIG_CONFIG.mouth.width * 0.5 * 0.5) / 100) * mascotSize,
-            0.004,
-        );
-        this.addQuadRenderer(mouthNode, mouthQuad, this.mouthMat);
+        const mascotQuad = createUiUvQuadMesh(mascotSize, mascotSize);
+        this.createdMeshes.push(mascotQuad);
+        this.addQuadRenderer(mascotNode, mascotQuad, this.mascotMat);
 
         this.syncThemeAndPrint(false);
     }
@@ -238,17 +179,6 @@ export class PackView {
         this.tmpEuler.set(state.eulerDeg[0], state.eulerDeg[1], state.eulerDeg[2]);
         this.root.setRotationFromEuler(this.tmpEuler);
 
-        const px = state.pupilOffset[0];
-        const py = state.pupilOffset[1];
-        this.tmpPos.set(this.eyeLeftBasePos.x + px, this.eyeLeftBasePos.y + py, this.eyeLeftBasePos.z);
-        this.eyeLeftNode.setPosition(this.tmpPos);
-        this.tmpPos.set(this.eyeRightBasePos.x + px, this.eyeRightBasePos.y + py, this.eyeRightBasePos.z);
-        this.eyeRightNode.setPosition(this.tmpPos);
-
-        this.tmpScale.set(1, state.eyeScaleY, 1);
-        this.eyeLeftNode.setScale(this.tmpScale);
-        this.eyeRightNode.setScale(this.tmpScale);
-
         this.tmpFoilParams.set(
             state.shader.glintX,
             state.shader.glintOpacity,
@@ -258,8 +188,11 @@ export class PackView {
         this.frontMat.setProperty('foilParams', this.tmpFoilParams);
         this.backMat.setProperty('foilParams', this.tmpFoilParams);
 
-        this.tmpHueParams.set(state.shader.hueShift, 0, 0, 0);
-        this.mascotBodyMat.setProperty('hueParams', this.tmpHueParams);
+        this.tmpHueParams.set(state.shader.hueShift, 0.42, 0.04, 0);
+        this.mascotMat.setProperty('hueParams', this.tmpHueParams);
+
+        this.tmpExprParams.set(state.pupilOffset[0], state.pupilOffset[1], state.eyeScaleY, 0);
+        this.mascotMat.setProperty('exprParams', this.tmpExprParams);
     }
 
     public getMeshCount(): number {
@@ -270,10 +203,7 @@ export class PackView {
         this.frontMat.destroy();
         this.backMat.destroy();
         this.sideMat.destroy();
-        this.mascotBodyMat.destroy();
-        this.mascotShadowMat.destroy();
-        this.eyeMat.destroy();
-        this.mouthMat.destroy();
+        this.mascotMat.destroy();
         this.frontPrintTex.destroy();
         this.backPrintTex.destroy();
         this.creaseTex.destroy();
@@ -320,17 +250,42 @@ export class PackView {
         return mat;
     }
 
-    private createMascotMaterial(
-        effectAsset: EffectAsset,
-        texture: Texture2D,
-        alpha: number,
-        isShadow: boolean,
-    ): Material {
+    private createCompositeMascotMaterial(effectAsset: EffectAsset, bodyTexture: Texture2D): Material {
         const mat = new Material();
         mat.initialize({ effectAsset });
-        mat.setProperty('mainTexture', texture);
-        mat.setProperty('tintColor', new Color(255, 255, 255, Math.round(alpha * 255)));
-        mat.setProperty('hueParams', new Vec4(0, isShadow ? 1 : 0, 0, 0));
+        mat.setProperty('mainTexture', bodyTexture);
+        mat.setProperty('eyeTexture', this.eyeTex);
+        mat.setProperty('mouthTexture', this.mouthTex);
+        mat.setProperty('tintColor', new Color(255, 255, 255, 255));
+        mat.setProperty('hueParams', new Vec4(0, 0.42, 0.04, 0));
+        mat.setProperty(
+            'eyeLeftRect',
+            new Vec4(
+                MASCOT_RIG_CONFIG.eyeLeft.x / 100,
+                MASCOT_RIG_CONFIG.eyeLeft.y / 100,
+                MASCOT_RIG_CONFIG.eyeLeft.size / 100,
+                (MASCOT_RIG_CONFIG.eyeLeft.size * 1.18) / 100,
+            ),
+        );
+        mat.setProperty(
+            'eyeRightRect',
+            new Vec4(
+                MASCOT_RIG_CONFIG.eyeRight.x / 100,
+                MASCOT_RIG_CONFIG.eyeRight.y / 100,
+                MASCOT_RIG_CONFIG.eyeRight.size / 100,
+                (MASCOT_RIG_CONFIG.eyeRight.size * 1.18) / 100,
+            ),
+        );
+        mat.setProperty(
+            'mouthRect',
+            new Vec4(
+                MASCOT_RIG_CONFIG.mouth.x / 100,
+                MASCOT_RIG_CONFIG.mouth.y / 100,
+                MASCOT_RIG_CONFIG.mouth.width / 100,
+                (MASCOT_RIG_CONFIG.mouth.width * 0.5) / 100,
+            ),
+        );
+        mat.setProperty('exprParams', new Vec4(0, 0, 1, 0));
         return mat;
     }
 

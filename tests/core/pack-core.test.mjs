@@ -142,6 +142,32 @@ assert.ok(Math.abs(r - 0x1e / 255) < 1e-6 && Math.abs(g - 0x38 / 255) < 1e-6 && 
     assert.ok(state.shader.shineOpacity >= 0.5 && state.shader.shineOpacity <= 1);
     assert.ok(state.shader.hueShift >= -22 && state.shader.hueShift <= 22);
 
+    // Pupil UV bounds and pointer-leave recenter check
+    const maxPupil = Math.hypot(state.pupilOffset[0], state.pupilOffset[1]);
+    assert.ok(maxPupil > 0.035 && maxPupil <= 0.045, `Expected pupil UV magnitude in (0.035, 0.045], got ${maxPupil}`);
+    for (let i = 0; i < 120; i++) {
+        state = ctrl.update(1 / 60, neutralPtr, 'interactive', false);
+    }
+    assert.ok(Math.hypot(state.pupilOffset[0], state.pupilOffset[1]) < 1e-3, 'Expected pupil recenter on pointer leave');
+
+    // Continuous 5+ natural blinks verification (2.2..5.4s interval, 165ms duration, 1 -> <=0.12 -> 1)
+    let blinkCount = 0;
+    let inBlink = false;
+    let minEyeScale = 1;
+    for (let i = 0; i < 1500; i++) {
+        const s = ctrl.update(1 / 60, neutralPtr, 'interactive', false);
+        if (s.eyeScaleY < 0.99) {
+            inBlink = true;
+            if (s.eyeScaleY < minEyeScale) minEyeScale = s.eyeScaleY;
+        } else if (inBlink) {
+            assert.ok(minEyeScale <= 0.14, `Expected blink closure <= 0.14, got ${minEyeScale}`);
+            blinkCount++;
+            inBlink = false;
+            minEyeScale = 1;
+        }
+    }
+    assert.ok(blinkCount >= 5, `Expected >= 5 natural blinks in 25s, got ${blinkCount}`);
+
     // Reduced motion immediate settle
     ctrl.triggerIntro(true);
     assert.equal(ctrl.getStageState(), 'idle');

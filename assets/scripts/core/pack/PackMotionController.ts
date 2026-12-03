@@ -23,9 +23,15 @@ export interface PointerInputState {
     nx: number;
     /** Normalized viewport vertical coordinate in [-1, 1], top = -1, bottom = +1 (matches CSS `ny`). */
     ny: number;
-    /** Pointer X relative to pack center in normalized pack-height units (`pointer.x - packCenterX`). */
+    /**
+     * Pointer horizontal offset relative to actual displayed pack center in pack-height units
+     * (`(pointer.x - packCenterX) / displayedPackHeight`), +right.
+     */
     relX: number;
-    /** Pointer Y relative to pack center in normalized pack-height units, +down (`pointer.y - packCenterY`). */
+    /**
+     * Pointer vertical offset relative to actual displayed pack eye-center (`packCenterY - 0.02 * packH`)
+     * in pack-height units, +down (matches CSS `main.js:2058`).
+     */
     relY: number;
     inside: boolean;
 }
@@ -44,13 +50,19 @@ export interface PackMotionFrameState {
     position: [number, number, number];
     /** Cocos Euler angles (rx, ry, rz) in degrees. */
     eulerDeg: [number, number, number];
-    /** Mascot pupil local offset in pack-local units. */
+    /** Mascot pupil offset in mascot-slot UV units (`+x` right, `+y` down). */
     pupilOffset: [number, number];
     /** Eye vertical scale for natural blinking (`1` = open, `0.08` = closed). */
     eyeScaleY: number;
     /** Dynamic foil shader uniforms matching `main.js:2176-2180`. */
     shader: PackShaderUniformState;
 }
+
+// Original constants from `src/main.js:2059-2060`:
+// - reference packHeight = 410px, dist saturation = 260px -> 260 / 410 = 0.634146
+// - maxShift = packWidth * 0.035; mascotSlot width = packWidth * 0.78 -> 0.035 / 0.78 = 0.044872 UV
+const PUPIL_DIST_SCALE_H = 260 / 410;
+const PUPIL_MAX_SHIFT_UV = 0.035 / 0.78;
 
 function clamp(v: number, min: number, max: number): number {
     return v < min ? min : v > max ? max : v;
@@ -175,19 +187,18 @@ export class PackMotionController {
             this.packPose.ry.to = viewMode === 'front' ? 0 : viewMode === 'side' ? 74 : 180;
         }
 
-        // Mascot pupil follow (`main.js:2056-2063`)
+        // Mascot pupil follow in mascot-slot UV units (`main.js:2056-2063`, +x right, +y down)
         if (pointer.inside && viewMode === 'interactive') {
             const dist = Math.hypot(pointer.relX, pointer.relY) || 1;
-            const maxShift = Math.min(1, dist / 1.2) * 0.048;
-            this.pupilOffset.x.to = (pointer.relX / dist) * maxShift;
-            // relY is +down in viewport, Cocos +Y is up -> negate
-            this.pupilOffset.y.to = -(pointer.relY / dist) * maxShift;
+            const maxShiftUv = Math.min(1, dist / PUPIL_DIST_SCALE_H) * PUPIL_MAX_SHIFT_UV;
+            this.pupilOffset.x.to = (pointer.relX / dist) * maxShiftUv;
+            this.pupilOffset.y.to = (pointer.relY / dist) * maxShiftUv;
         } else {
             this.pupilOffset.x.to = 0;
             this.pupilOffset.y.to = 0;
         }
 
-        // Blink scheduler (`main.js:2050-2053, 326-332`: 165ms blink)
+        // Blink scheduler (`main.js:2050-2053, 326-332`: 2.2..5.4s interval, 165ms duration)
         if (this.clockSec > this.nextBlinkSec) {
             this.nextBlinkSec = this.clockSec + 2.2 + this.rng() * 3.2;
             if (motionScale) {
@@ -205,7 +216,7 @@ export class PackMotionController {
             } else {
                 const u = this.blinkProgressSec / blinkDuration;
                 const tri = u < 0.5 ? u * 2 : (1 - u) * 2;
-                // Smooth ease-in-out approximation
+                // Cubic ease-in-out approximation matching CSS cubic-bezier(0.77, 0, 0.175, 1)
                 const eased = tri * tri * (3 - 2 * tri);
                 eyeScaleY = 1 - 0.92 * eased;
             }
@@ -213,7 +224,7 @@ export class PackMotionController {
 
         stepSprings(this.allSprings, safeDt);
 
-        // Shader parameters (`main.js:2176-2180`), mapped back to CSS rx convention (`cssRx = -cocoxRx`)
+        // Shader parameters (`main.js:2176-2180`), mapped back to CSS rx convention (`cssRx = -cocosRx`)
         const ry = this.packPose.ry.x;
         const cssRx = -this.packPose.rx.x;
         const shader: PackShaderUniformState = {

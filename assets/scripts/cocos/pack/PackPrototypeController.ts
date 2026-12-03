@@ -59,6 +59,8 @@ interface DebugHook {
         reducedMotion: boolean;
         stageState: string;
         eulerDeg: [number, number, number];
+        pupilOffset: [number, number];
+        eyeScaleY: number;
     };
 }
 
@@ -109,6 +111,9 @@ export class PackPrototypeController extends Component {
     private measuredFps = 60;
     private measuredFrameMs = 16.7;
     private lastPoseEuler: [number, number, number] = [0, 0, 0];
+    private lastPackPos: [number, number, number] = [0, 0, 0];
+    private lastPupilOffset: [number, number] = [0, 0];
+    private lastEyeScaleY = 1;
 
     start(): void {
         const scene = this.node.scene;
@@ -154,6 +159,9 @@ export class PackPrototypeController extends Component {
         const state = this.motion.update(dt, this.pointer, this.viewMode, this.reducedMotion);
         this.packView.applyMotionState(state);
         this.lastPoseEuler = state.eulerDeg;
+        this.lastPackPos = state.position;
+        this.lastPupilOffset = state.pupilOffset;
+        this.lastEyeScaleY = state.eyeScaleY;
 
         // Ground shadow follows pack horizontal drift & hover scale (`main.js:2203-2206`)
         if (this.shadowNode) {
@@ -418,10 +426,23 @@ export class PackPrototypeController extends Component {
         const nx = (uiX / w) * 2 - 1;
         // Cocos UI Y is bottom-up; CSS ny is top-down (-1 at top, +1 at bottom)
         const ny = 1 - (uiY / h) * 2;
+
+        // Compute offset relative to actual screen-projected pack center in pack-height units (`main.js:2057-2058`)
+        const camZ = this.mainCamera?.node.position.z ?? 4.9;
+        const camY = this.mainCamera?.node.position.y ?? -0.06;
+        const fovRad = ((this.mainCamera?.fov ?? 45) * Math.PI) / 180;
+        const visibleWorldH = 2 * camZ * Math.tan(fovRad * 0.5);
+        const packH = this.packView?.dims.height ?? 2.0;
+        const packScreenH = h * (packH / visibleWorldH);
+        const pixelsPerUnit = h / visibleWorldH;
+        const packCenterUiX = w * 0.5 + this.lastPackPos[0] * pixelsPerUnit;
+        const packCenterUiY = h * 0.5 + (this.lastPackPos[1] - camY) * pixelsPerUnit + packScreenH * 0.02;
+
         this.pointer.nx = nx;
         this.pointer.ny = ny;
-        this.pointer.relX = nx * (w / h);
-        this.pointer.relY = ny;
+        this.pointer.relX = (uiX - packCenterUiX) / packScreenH;
+        // Cocos UI Y is bottom-up; relY uses CSS +down convention
+        this.pointer.relY = (packCenterUiY - uiY) / packScreenH;
         this.pointer.inside = true;
     }
 
@@ -674,8 +695,16 @@ export class PackPrototypeController extends Component {
             setPointerNormalized: (nx: number, ny: number, inside: boolean) => {
                 this.pointer.nx = nx;
                 this.pointer.ny = ny;
-                this.pointer.relX = nx;
-                this.pointer.relY = ny;
+                const uiTrans = this.node.getComponent(UITransform);
+                const w = uiTrans?.width || 1280;
+                const h = uiTrans?.height || 720;
+                const camZ = this.mainCamera?.node.position.z ?? 4.9;
+                const fovRad = ((this.mainCamera?.fov ?? 45) * Math.PI) / 180;
+                const visibleWorldH = 2 * camZ * Math.tan(fovRad * 0.5);
+                const packH = this.packView?.dims.height ?? 2.0;
+                const packScreenH = h * (packH / visibleWorldH);
+                this.pointer.relX = (nx * w * 0.5) / packScreenH;
+                this.pointer.relY = (ny * h * 0.5) / packScreenH;
                 this.pointer.inside = inside;
             },
             getStats: () => ({
@@ -690,6 +719,8 @@ export class PackPrototypeController extends Component {
                 reducedMotion: this.reducedMotion,
                 stageState: this.motion.getStageState(),
                 eulerDeg: this.lastPoseEuler,
+                pupilOffset: this.lastPupilOffset,
+                eyeScaleY: this.lastEyeScaleY,
             }),
         };
         (globalThis as unknown as { __PRISM_PACK_DEBUG__?: DebugHook }).__PRISM_PACK_DEBUG__ = hook;

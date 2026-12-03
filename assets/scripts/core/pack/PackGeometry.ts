@@ -7,8 +7,8 @@
  * - Z: back (-depth/2) to front (+depth/2)
  *
  * UV convention (matches Cocos Creator WebGL `UNPACK_FLIP_Y_WEBGL = false`):
- * - U: 0 (left of viewed face) to 1 (right of viewed face)
- * - V: 0 (top of pouch) to 1 (bottom of pouch)
+ * - U: 0 (left of viewed face) to 1 (right of viewed face); `uFront + uBack = 1` at matching `(x, y)`
+ * - V: 0 (top of pouch) to 1 (bottom of pouch); `vFront = vBack`
  *
  * Pure TypeScript module: zero dependency on `cc`, `DOM`, or `window`.
  */
@@ -68,6 +68,18 @@ function clamp(v: number, min: number, max: number): number {
 
 function lerp(a: number, b: number, t: number): number {
     return a + (b - a) * t;
+}
+
+function normalizeVRange(options?: PackFaceOptions): [number, number] {
+    const rawMin = options?.vRange?.[0] ?? 0;
+    const rawMax = options?.vRange?.[1] ?? 1;
+    const vMin = clamp(rawMin, 0, 1);
+    const vMax = clamp(Math.max(vMin, rawMax), 0, 1);
+    return [vMin, vMax];
+}
+
+function getToothV(dims: PackDimensions): number {
+    return ((dims.width / dims.toothCount) * 0.5) / dims.height;
 }
 
 /**
@@ -136,7 +148,7 @@ export function getPillowSurfaceZ(uAcross: number, v: number, dims: PackDimensio
  * Top or bottom sawtooth `v` coordinate for horizontal fraction `u` (`0..1`).
  */
 export function getSawtoothEdgeV(u: number, isBottom: boolean, dims: PackDimensions = DEFAULT_PACK_DIMENSIONS): number {
-    const toothV = (dims.width / dims.toothCount) * 0.5 / dims.height;
+    const toothV = getToothV(dims);
     const phase = (clamp(u, 0, 1) * dims.toothCount) % 1;
     // Tip at half-tooth (0.5), valley at integer tooth boundary (0 or 1)
     const toothWave = 1 - Math.abs(phase * 2 - 1); // 0 at valley, 1 at tip
@@ -144,7 +156,10 @@ export function getSawtoothEdgeV(u: number, isBottom: boolean, dims: PackDimensi
 }
 
 function buildRowStops(dims: PackDimensions, vMin: number, vMax: number): number[] {
-    const toothV = (dims.width / dims.toothCount) * 0.5 / dims.height;
+    if (vMax <= vMin + 1e-6) {
+        return [];
+    }
+    const toothV = getToothV(dims);
     const anchors = [
         0,
         toothV,
@@ -186,6 +201,34 @@ function buildRowStops(dims: PackDimensions, vMin: number, vMax: number): number
     return unique;
 }
 
+function triangleAreaSq2x(positions: number[], i0: number, i1: number, i2: number): number {
+    const a = i0 * 3;
+    const b = i1 * 3;
+    const c = i2 * 3;
+    const bx = positions[b] - positions[a];
+    const by = positions[b + 1] - positions[a + 1];
+    const bz = positions[b + 2] - positions[a + 2];
+    const cx = positions[c] - positions[a];
+    const cy = positions[c + 1] - positions[a + 1];
+    const cz = positions[c + 2] - positions[a + 2];
+    const nx = by * cz - bz * cy;
+    const ny = bz * cx - bx * cz;
+    const nz = bx * cy - by * cx;
+    return nx * nx + ny * ny + nz * nz;
+}
+
+function pushNonDegenerateTriangle(
+    positions: number[],
+    indices: number[],
+    i0: number,
+    i1: number,
+    i2: number,
+): void {
+    if (triangleAreaSq2x(positions, i0, i1, i2) > 1e-18) {
+        indices.push(i0, i1, i2);
+    }
+}
+
 function finalizeMeshBoundsAndNormals(
     positions: number[],
     uvs: number[],
@@ -193,6 +236,17 @@ function finalizeMeshBoundsAndNormals(
     overrideNormalZSign?: 1 | -1,
 ): RawMeshData {
     const vertCount = positions.length / 3;
+    if (vertCount === 0 || indices.length === 0) {
+        return {
+            positions: [],
+            normals: [],
+            uvs: [],
+            indices: [],
+            minPos: [0, 0, 0],
+            maxPos: [0, 0, 0],
+        };
+    }
+
     const normals = new Array<number>(positions.length).fill(0);
 
     for (let i = 0; i < indices.length; i += 3) {
@@ -270,9 +324,12 @@ function buildFaceGrid(
     isBack: boolean,
     options?: PackFaceOptions,
 ): { positions: number[]; uvs: number[]; indices: number[] } {
-    const vMin = options?.vRange?.[0] ?? 0;
-    const vMax = options?.vRange?.[1] ?? 1;
+    const [vMin, vMax] = normalizeVRange(options);
     const rows = buildRowStops(dims, vMin, vMax);
+    if (rows.length < 2) {
+        return { positions: [], uvs: [], indices: [] };
+    }
+
     const cols = dims.toothCount * 2; // 56 segments -> 57 vertices per row (exact sawtooth tips & valleys)
     const rowStride = cols + 1;
 
@@ -286,9 +343,9 @@ function buildFaceGrid(
             const uFrac = c / cols;
             let vSample = vBase;
             if (r === 0 && vMin <= 1e-6) {
-                vSample = getSawtoothEdgeV(uFrac, false, dims);
+                vSample = clamp(getSawtoothEdgeV(uFrac, false, dims), vMin, vMax);
             } else if (r === rows.length - 1 && vMax >= 1 - 1e-6) {
-                vSample = getSawtoothEdgeV(uFrac, true, dims);
+                vSample = clamp(getSawtoothEdgeV(uFrac, true, dims), vMin, vMax);
             }
 
             const [uLeft, uRight] = getPouchHorizontalBounds(vSample, dims);
@@ -313,13 +370,13 @@ function buildFaceGrid(
             const br = bl + 1;
 
             if (!isBack) {
-                // CCW facing +Z
-                indices.push(tl, bl, br);
-                indices.push(tl, br, tr);
+                // CCW facing +Z (skips degenerate zero-area halves at sawtooth valleys)
+                pushNonDegenerateTriangle(positions, indices, tl, bl, br);
+                pushNonDegenerateTriangle(positions, indices, tl, br, tr);
             } else {
                 // CCW facing -Z
-                indices.push(tl, br, bl);
-                indices.push(tl, tr, br);
+                pushNonDegenerateTriangle(positions, indices, tl, br, bl);
+                pushNonDegenerateTriangle(positions, indices, tl, tr, br);
             }
         }
     }
@@ -340,7 +397,8 @@ export function buildFrontMesh(
 
 /**
  * Builds the Back Pouch Mesh (`-Z`) plus the physical Back Center Fin (`u in [0.445, 0.555]`).
- * The fin is offset cleanly along `-Z` with beveled side walls so there is zero Z-fighting.
+ * All fin triangles have outward winding (`-Z` crest, angled bevels, and sealed `+Y`/`-Y` caps),
+ * and strictly respect `options?.vRange`.
  */
 export function buildBackMesh(
     dims: PackDimensions = DEFAULT_PACK_DIMENSIONS,
@@ -348,46 +406,62 @@ export function buildBackMesh(
 ): RawMeshData {
     const grid = buildFaceGrid(dims, true, options);
     const { positions, uvs, indices } = grid;
+    const [vMin, vMax] = normalizeVRange(options);
 
-    // Back Center Fin (`styles.css:776-786`: left 44.5%, width 11%, top 0..100%)
+    // Back Center Fin (`styles.css:776-786`: left 44.5%, width 11%, clipped consistently to vRange)
     const finHalfW = dims.width * 0.055;
     const finClearance = dims.depth * 0.08;
-    const finStepV = buildRowStops(dims, 0.02, 0.98);
-    const baseVertex = positions.length / 3;
+    const finVMin = Math.max(vMin, 0.02);
+    const finVMax = Math.min(vMax, 0.98);
+    const finStepV = buildRowStops(dims, finVMin, finVMax);
 
-    // 4 vertices per row: leftBase, leftTip, rightTip, rightBase (viewed from -Z: left is +X, right is -X)
-    for (let r = 0; r < finStepV.length; r++) {
-        const v = finStepV[r];
-        const y = (0.5 - v) * dims.height;
-        const surfZ = -getPillowSurfaceZ(0.5, v, dims);
-        const crestZ = surfZ - finClearance;
+    if (finStepV.length >= 2) {
+        const baseVertex = positions.length / 3;
 
-        // Viewer left (+X) -> viewer right (-X)
-        positions.push(+finHalfW, y, surfZ - 0.001);
-        uvs.push(0.445, v);
+        // 4 vertices per row: viewer-left (+X, u=0.445) -> viewer-right (-X, u=0.555)
+        for (let r = 0; r < finStepV.length; r++) {
+            const v = finStepV[r];
+            const y = (0.5 - v) * dims.height;
+            const surfZ = -getPillowSurfaceZ(0.5, v, dims);
+            const crestZ = surfZ - finClearance;
 
-        positions.push(+finHalfW * 0.72, y, crestZ);
-        uvs.push(0.460, v);
+            positions.push(+finHalfW, y, surfZ - 0.001);
+            uvs.push(0.445, v);
 
-        positions.push(-finHalfW * 0.72, y, crestZ);
-        uvs.push(0.540, v);
+            positions.push(+finHalfW * 0.72, y, crestZ);
+            uvs.push(0.460, v);
 
-        positions.push(-finHalfW, y, surfZ - 0.001);
-        uvs.push(0.555, v);
-    }
+            positions.push(-finHalfW * 0.72, y, crestZ);
+            uvs.push(0.540, v);
 
-    for (let r = 0; r < finStepV.length - 1; r++) {
-        const row0 = baseVertex + r * 4;
-        const row1 = row0 + 4;
-        for (let seg = 0; seg < 3; seg++) {
-            const tl = row0 + seg;
-            const tr = tl + 1;
-            const bl = row1 + seg;
-            const br = bl + 1;
-            // CCW facing -Z
-            indices.push(tl, br, bl);
-            indices.push(tl, tr, br);
+            positions.push(-finHalfW, y, surfZ - 0.001);
+            uvs.push(0.555, v);
         }
+
+        for (let r = 0; r < finStepV.length - 1; r++) {
+            const row0 = baseVertex + r * 4;
+            const row1 = row0 + 4;
+            for (let seg = 0; seg < 3; seg++) {
+                const tl = row0 + seg;
+                const tr = tl + 1;
+                const bl = row1 + seg;
+                const br = bl + 1;
+                // Because fin columns step from +X to -X while rows step from +Y to -Y,
+                // (tl, bl, br) and (tl, br, tr) produce outward normals facing -Z and side bevels.
+                pushNonDegenerateTriangle(positions, indices, tl, bl, br);
+                pushNonDegenerateTriangle(positions, indices, tl, br, tr);
+            }
+        }
+
+        // Top fin end-cap (+Y outward)
+        const t0 = baseVertex;
+        pushNonDegenerateTriangle(positions, indices, t0, t0 + 1, t0 + 2);
+        pushNonDegenerateTriangle(positions, indices, t0, t0 + 2, t0 + 3);
+
+        // Bottom fin end-cap (-Y outward)
+        const b0 = baseVertex + (finStepV.length - 1) * 4;
+        pushNonDegenerateTriangle(positions, indices, b0, b0 + 2, b0 + 1);
+        pushNonDegenerateTriangle(positions, indices, b0, b0 + 3, b0 + 2);
     }
 
     return finalizeMeshBoundsAndNormals(positions, uvs, indices, -1);
@@ -396,7 +470,8 @@ export function buildBackMesh(
 /**
  * Builds the continuous left & right rounded Side / Gusset Mesh derived from the
  * original 9-angle (`80..-80 deg`) x 13-point `sin(pi*i/12)^0.8` bulge profile
- * (`src/main.js:388-414`), bridging cleanly between the Front and Back edges.
+ * (`src/main.js:388-414`), using the exact same `buildRowStops` as Front/Back so all
+ * edges share identical seam positions, plus sealed top and bottom sawtooth caps.
  */
 export function buildSideGussetMesh(
     dims: PackDimensions = DEFAULT_PACK_DIMENSIONS,
@@ -406,63 +481,125 @@ export function buildSideGussetMesh(
     const uvs: number[] = [];
     const indices: number[] = [];
 
-    const vStart = Math.max(options?.vRange?.[0] ?? 0, 0.115);
-    const vEnd = Math.min(options?.vRange?.[1] ?? 1, 0.918);
-    if (vEnd <= vStart) {
-        return finalizeMeshBoundsAndNormals([0, 0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 1, 2], 1);
-    }
+    const [vMin, vMax] = normalizeVRange(options);
+    const toothV = getToothV(dims);
+    const sideVMin = vMin <= 1e-6 ? toothV : vMin;
+    const sideVMax = vMax >= 1 - 1e-6 ? 1 - toothV : vMax;
+    const sideRows = buildRowStops(dims, sideVMin, sideVMax);
 
-    // 13 longitudinal samples (i = 0..12) matching `main.js:395`
-    const vSteps = 12;
-    // 11 profile angles from +90 deg (front edge) through 80,60,40,20,0,-20,-40,-60,-80 to -90 deg (back edge)
+    // 11 profile angles from +90 deg (front edge) through 80..-80 to -90 deg (back edge)
     const anglesDeg = [90, 80, 60, 40, 20, 0, -20, -40, -60, -80, -90];
-    const bulgeMaxOut = dims.width * 0.015; // Proportional gusset outward curvature
+    const bulgeMaxOut = dims.width * 0.015;
+    const gussetBodyStart = 0.116;
+    const gussetBodyEnd = 0.916;
 
-    for (const sideSign of [-1, 1] as const) {
-        const baseVertex = positions.length / 3;
+    if (sideRows.length >= 2) {
         const cols = anglesDeg.length;
+        for (const sideSign of [-1, 1] as const) {
+            const baseVertex = positions.length / 3;
 
-        for (let r = 0; r <= vSteps; r++) {
-            const t = r / vSteps;
-            const v = lerp(vStart, vEnd, t);
-            const y = (0.5 - v) * dims.height;
-            const [uLeft, uRight] = getPouchHorizontalBounds(v, dims);
-            const edgeU = sideSign < 0 ? uLeft : uRight;
-            const edgeX = (edgeU - 0.5) * dims.width;
-            const edgeHalfZ = getEdgeHalfThickness(v, dims);
-            const longBulge = Math.pow(Math.sin(Math.PI * t), 0.8);
+            for (let r = 0; r < sideRows.length; r++) {
+                const v = sideRows[r];
+                const y = (0.5 - v) * dims.height;
+                const [uLeft, uRight] = getPouchHorizontalBounds(v, dims);
+                const edgeU = sideSign < 0 ? uLeft : uRight;
+                const edgeX = (edgeU - 0.5) * dims.width;
+                const edgeHalfZ = getEdgeHalfThickness(v, dims);
 
-            for (let aIdx = 0; aIdx < cols; aIdx++) {
-                const rad = (anglesDeg[aIdx] * Math.PI) / 180;
-                const bulgeOut = bulgeMaxOut * Math.cos(rad) * longBulge;
-                const x = edgeX + sideSign * bulgeOut;
-                const z = edgeHalfZ * Math.sin(rad);
+                let longBulge = 0;
+                if (v > gussetBodyStart && v < gussetBodyEnd) {
+                    const t = (v - gussetBodyStart) / (gussetBodyEnd - gussetBodyStart);
+                    longBulge = Math.pow(Math.sin(Math.PI * t), 0.8);
+                }
 
-                positions.push(x, y, z);
-                // UV.u encodes front-to-back depth ratio (0 = front, 1 = back) for shading parity
-                uvs.push(aIdx / (cols - 1), v);
+                for (let aIdx = 0; aIdx < cols; aIdx++) {
+                    const rad = (anglesDeg[aIdx] * Math.PI) / 180;
+                    const bulgeOut = bulgeMaxOut * Math.cos(rad) * longBulge;
+                    const x = edgeX + sideSign * bulgeOut;
+                    const z = edgeHalfZ * Math.sin(rad);
+
+                    positions.push(x, y, z);
+                    // UV.u encodes front-to-back depth ratio (0 = front, 1 = back) for shading parity
+                    uvs.push(aIdx / (cols - 1), v);
+                }
             }
-        }
 
-        for (let r = 0; r < vSteps; r++) {
-            for (let aIdx = 0; aIdx < cols - 1; aIdx++) {
-                const tl = baseVertex + r * cols + aIdx;
-                const tr = tl + 1;
-                const bl = tl + cols;
-                const br = bl + 1;
+            for (let r = 0; r < sideRows.length - 1; r++) {
+                for (let aIdx = 0; aIdx < cols - 1; aIdx++) {
+                    const tl = baseVertex + r * cols + aIdx;
+                    const tr = tl + 1;
+                    const bl = tl + cols;
+                    const br = bl + 1;
 
-                if (sideSign > 0) {
-                    // Right side (+X outward normal): tl=(y+,z+), tr=(y+,z-), bl=(y-,z+), br=(y-,z-)
-                    indices.push(tl, bl, br);
-                    indices.push(tl, br, tr);
-                } else {
-                    // Left side (-X outward normal)
-                    indices.push(tl, br, bl);
-                    indices.push(tl, tr, br);
+                    if (sideSign > 0) {
+                        // Right side (+X outward normal)
+                        pushNonDegenerateTriangle(positions, indices, tl, bl, br);
+                        pushNonDegenerateTriangle(positions, indices, tl, br, tr);
+                    } else {
+                        // Left side (-X outward normal)
+                        pushNonDegenerateTriangle(positions, indices, tl, br, bl);
+                        pushNonDegenerateTriangle(positions, indices, tl, tr, br);
+                    }
                 }
             }
         }
     }
 
+    // Seal top sawtooth edge (`+Y` outward) when top edge is included in vRange
+    if (vMin <= 1e-6 && vMax > 1e-6) {
+        appendSawtoothSealCap(dims, false, vMin, vMax, positions, uvs, indices);
+    }
+
+    // Seal bottom sawtooth edge (`-Y` outward) when bottom edge is included in vRange
+    if (vMax >= 1 - 1e-6 && vMin < 1 - 1e-6) {
+        appendSawtoothSealCap(dims, true, vMin, vMax, positions, uvs, indices);
+    }
+
     return finalizeMeshBoundsAndNormals(positions, uvs, indices);
+}
+
+function appendSawtoothSealCap(
+    dims: PackDimensions,
+    isBottom: boolean,
+    vMin: number,
+    vMax: number,
+    positions: number[],
+    uvs: number[],
+    indices: number[],
+): void {
+    const cols = dims.toothCount * 2;
+    const baseVertex = positions.length / 3;
+
+    for (let c = 0; c <= cols; c++) {
+        const uFrac = c / cols;
+        const vSample = clamp(getSawtoothEdgeV(uFrac, isBottom, dims), vMin, vMax);
+        const [uLeft, uRight] = getPouchHorizontalBounds(vSample, dims);
+        const uPos = lerp(uLeft, uRight, uFrac);
+        const x = (uPos - 0.5) * dims.width;
+        const y = (0.5 - vSample) * dims.height;
+        const zMag = getPillowSurfaceZ(uFrac, vSample, dims);
+
+        // Front vertex (`u = 0`), Back vertex (`u = 1`)
+        positions.push(x, y, +zMag);
+        uvs.push(0, vSample);
+        positions.push(x, y, -zMag);
+        uvs.push(1, vSample);
+    }
+
+    for (let c = 0; c < cols; c++) {
+        const f0 = baseVertex + c * 2;
+        const b0 = f0 + 1;
+        const f1 = f0 + 2;
+        const b1 = f0 + 3;
+
+        if (!isBottom) {
+            // Top cap (+Y outward normal)
+            pushNonDegenerateTriangle(positions, indices, f0, f1, b1);
+            pushNonDegenerateTriangle(positions, indices, f0, b1, b0);
+        } else {
+            // Bottom cap (-Y outward normal)
+            pushNonDegenerateTriangle(positions, indices, f0, b1, f1);
+            pushNonDegenerateTriangle(positions, indices, f0, b0, b1);
+        }
+    }
 }

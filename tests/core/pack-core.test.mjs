@@ -110,6 +110,141 @@ assert.ok(Math.abs(r - 0x1e / 255) < 1e-6 && Math.abs(g - 0x38 / 255) < 1e-6 && 
     // Back center fin extends further in -Z than base body
     const back = buildBackMesh(dims);
     assert.ok(back.minPos[2] < -dims.depth * 0.5, 'Back mesh must include raised center fin');
+
+    // GEO-04 helper: compute geometric triangle normal & area
+    const triInfo = (mesh, triIdx) => {
+        const i0 = mesh.indices[triIdx * 3] * 3;
+        const i1 = mesh.indices[triIdx * 3 + 1] * 3;
+        const i2 = mesh.indices[triIdx * 3 + 2] * 3;
+        const ax = mesh.positions[i0], ay = mesh.positions[i0 + 1], az = mesh.positions[i0 + 2];
+        const bx = mesh.positions[i1] - ax, by = mesh.positions[i1 + 1] - ay, bz = mesh.positions[i1 + 2] - az;
+        const cx = mesh.positions[i2] - ax, cy = mesh.positions[i2 + 1] - ay, cz = mesh.positions[i2 + 2] - az;
+        const nx = by * cz - bz * cy;
+        const ny = bz * cx - bx * cz;
+        const nz = bx * cy - by * cx;
+        const len = Math.hypot(nx, ny, nz);
+        const centroid = [
+            (mesh.positions[i0] + mesh.positions[i1] + mesh.positions[i2]) / 3,
+            (mesh.positions[i0 + 1] + mesh.positions[i1 + 1] + mesh.positions[i2 + 1]) / 3,
+            (mesh.positions[i0 + 2] + mesh.positions[i1 + 2] + mesh.positions[i2 + 2]) / 3,
+        ];
+        return { nx, ny, nz, area: 0.5 * len, centroid };
+    };
+
+    const front = buildFrontMesh(dims);
+    const sides = buildSideGussetMesh(dims);
+
+    // 4a. Zero-area triangle & winding/outward-normal checks
+    for (const [name, mesh] of [['front', front], ['back', back], ['sides', sides]]) {
+        const triCount = mesh.indices.length / 3;
+        assert.ok(triCount > 0, `${name} must have triangles`);
+        for (let t = 0; t < triCount; t++) {
+            const info = triInfo(mesh, t);
+            assert.ok(info.area > 1e-9, `${name} tri ${t} must not be zero-area (area=${info.area})`);
+            if (name === 'front') {
+                assert.ok(info.nz > 0, `Front tri ${t} normal must point +Z, got nz=${info.nz}`);
+            } else if (name === 'back') {
+                const isTopCap = Math.abs(info.centroid[1] - (0.5 - 0.02) * dims.height) < 1e-4 && Math.abs(info.nz) < 1e-6;
+                const isBotCap = Math.abs(info.centroid[1] - (0.5 - 0.98) * dims.height) < 1e-4 && Math.abs(info.nz) < 1e-6;
+                if (isTopCap) {
+                    assert.ok(info.ny > 0, `Back fin top cap must point +Y, got ny=${info.ny}`);
+                } else if (isBotCap) {
+                    assert.ok(info.ny < 0, `Back fin bottom cap must point -Y, got ny=${info.ny}`);
+                } else {
+                    assert.ok(info.nz < 0, `Back tri ${t} normal must point -Z, got nz=${info.nz}`);
+                }
+            } else {
+                // Side gussets & top/bottom sawtooth seal caps
+                const toothV = ((dims.width / dims.toothCount) * 0.5) / dims.height;
+                const topCapMinY = (0.5 - toothV) * dims.height - 1e-5;
+                const botCapMaxY = (0.5 - (1 - toothV)) * dims.height + 1e-5;
+                if (info.centroid[1] >= topCapMinY) {
+                    assert.ok(info.ny > 0, `Top seal cap tri ${t} must point +Y, got ny=${info.ny}`);
+                } else if (info.centroid[1] <= botCapMaxY) {
+                    assert.ok(info.ny < 0, `Bottom seal cap tri ${t} must point -Y, got ny=${info.ny}`);
+                } else if (info.centroid[0] < 0) {
+                    assert.ok(info.nx < 0, `Left gusset tri ${t} must point -X, got nx=${info.nx}`);
+                } else {
+                    assert.ok(info.nx > 0, `Right gusset tri ${t} must point +X, got nx=${info.nx}`);
+                }
+            }
+        }
+    }
+
+    // 4b. Front/Back <-> Side boundary seam consistency & Top/Bottom sawtooth seal closure
+    const collectVertices = (mesh) => {
+        const pts = [];
+        for (let i = 0; i < mesh.positions.length; i += 3) {
+            pts.push([mesh.positions[i], mesh.positions[i + 1], mesh.positions[i + 2], mesh.uvs[(i / 3) * 2], mesh.uvs[(i / 3) * 2 + 1]]);
+        }
+        return pts;
+    };
+    const hasMatchingPos = (pts, x, y, z) =>
+        pts.some((p) => Math.abs(p[0] - x) < 1e-5 && Math.abs(p[1] - y) < 1e-5 && Math.abs(p[2] - z) < 1e-5);
+
+    const frontPts = collectVertices(front);
+    const backPts = collectVertices(back);
+    const sidePts = collectVertices(sides);
+    const toothV = ((dims.width / dims.toothCount) * 0.5) / dims.height;
+    const cols = dims.toothCount * 2;
+    const rowStride = cols + 1;
+    const frontRowCount = frontPts.length / rowStride;
+
+    // Every left/right body edge vertex on Front & Back (between toothV and 1-toothV) must exist on Sides
+    for (let r = 0; r < frontRowCount; r++) {
+        const fL = frontPts[r * rowStride];
+        const fR = frontPts[r * rowStride + cols];
+        const bL = backPts[r * rowStride];
+        const bR = backPts[r * rowStride + cols];
+        if (fL[4] >= toothV - 1e-5 && fL[4] <= 1 - toothV + 1e-5) {
+            assert.ok(hasMatchingPos(sidePts, fL[0], fL[1], fL[2]), `Front left seam missing on Sides at v=${fL[4]}`);
+            assert.ok(hasMatchingPos(sidePts, fR[0], fR[1], fR[2]), `Front right seam missing on Sides at v=${fR[4]}`);
+            assert.ok(hasMatchingPos(sidePts, bL[0], bL[1], bL[2]), `Back left seam missing on Sides at v=${bL[4]}`);
+            assert.ok(hasMatchingPos(sidePts, bR[0], bR[1], bR[2]), `Back right seam missing on Sides at v=${bR[4]}`);
+        }
+    }
+
+    // Top & bottom sawtooth seal closure: every perimeter vertex on Front/Back row 0 & last row exists on Sides
+    for (let c = 0; c <= cols; c++) {
+        const ft = frontPts[c];
+        const bt = backPts[c];
+        const fb = frontPts[(frontRowCount - 1) * rowStride + c];
+        const bb = backPts[(frontRowCount - 1) * rowStride + c];
+        assert.ok(hasMatchingPos(sidePts, ft[0], ft[1], ft[2]), `Top sawtooth front col ${c} missing on Sides`);
+        assert.ok(hasMatchingPos(sidePts, bt[0], bt[1], bt[2]), `Top sawtooth back col ${c} missing on Sides`);
+        assert.ok(hasMatchingPos(sidePts, fb[0], fb[1], fb[2]), `Bottom sawtooth front col ${c} missing on Sides`);
+        assert.ok(hasMatchingPos(sidePts, bb[0], bb[1], bb[2]), `Bottom sawtooth back col ${c} missing on Sides`);
+    }
+
+    // 4c. Front/Back UV mirroring at matching physical (x, y)
+    for (let i = 0; i < frontPts.length; i++) {
+        const fp = frontPts[i];
+        const bp = backPts[i];
+        assert.ok(Math.abs(fp[0] - bp[0]) < 1e-6 && Math.abs(fp[1] - bp[1]) < 1e-6, 'Grid (x, y) mismatch');
+        assert.ok(Math.abs(fp[3] + bp[3] - 1) < 1e-6, `UV U mirror failed: ${fp[3]} + ${bp[3]} != 1`);
+        assert.ok(Math.abs(fp[4] - bp[4]) < 1e-6, `UV V mismatch: ${fp[4]} vs ${bp[4]}`);
+    }
+
+    // 4d. vRange clipping consistency across Front, Back (including fin), and Sides
+    for (const range of [[0.2, 0.8], [0.0, 0.15]]) {
+        const [rMin, rMax] = range;
+        const yMax = (0.5 - rMin) * dims.height + 1e-5;
+        const yMin = (0.5 - rMax) * dims.height - 1e-5;
+        for (const [name, m] of [
+            ['front-clip', buildFrontMesh(dims, { vRange: range })],
+            ['back-clip', buildBackMesh(dims, { vRange: range })],
+            ['sides-clip', buildSideGussetMesh(dims, { vRange: range })],
+        ]) {
+            assert.ok(m.indices.length > 0, `${name} should produce triangles`);
+            assert.ok(m.minPos[1] >= yMin && m.maxPos[1] <= yMax, `${name} exceeded Y bounds for vRange=${range}: [${m.minPos[1]}, ${m.maxPos[1]}] vs [${yMin}, ${yMax}]`);
+            for (let t = 0; t < m.indices.length / 3; t++) {
+                assert.ok(triInfo(m, t).area > 1e-9, `${name} tri ${t} must be non-degenerate`);
+            }
+            for (let i = 1; i < m.uvs.length; i += 2) {
+                assert.ok(m.uvs[i] >= rMin - 1e-5 && m.uvs[i] <= rMax + 1e-5, `${name} uv.v=${m.uvs[i]} outside [${rMin}, ${rMax}]`);
+            }
+        }
+    }
 }
 
 // 5. PackMotionController state machine, tilt bounds, shader uniforms, and reduced motion

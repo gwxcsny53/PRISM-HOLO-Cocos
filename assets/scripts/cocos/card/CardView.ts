@@ -4,6 +4,7 @@ import {
     type CardCharQuadLayout,
     type CardDimensions,
     DEFAULT_CARD_DIMENSIONS,
+    buildCardBackAuraQuadMesh,
     buildCardBackMesh,
     buildCardCharacterQuadMesh,
     buildCardFrontMesh,
@@ -14,10 +15,13 @@ import {
     type CardHoloConfig,
     type HoloDebugLayerMode,
     type OpticalHoloParams,
-    computeOpticalHoloParams,
-    packHoloUniforms,
+    type PackedCardHoloUniforms,
+    computeOpticalHoloParamsInto,
+    createEmptyPackedHoloUniforms,
+    packHoloUniformsInto,
     resolveCardHoloConfig,
 } from '../../core/card/CardHoloData';
+import type { CardMotionFrame } from '../../core/card/CardMotionController';
 import type { RawMeshData } from '../../core/pack/PackGeometry';
 import { CardPrintBuilder } from './CardPrintBuilder';
 
@@ -35,6 +39,9 @@ function createCocosMeshFromRaw(raw: RawMeshData): Mesh {
 export interface CardViewAssets {
     baseEffect: EffectAsset;
     holoEffect?: EffectAsset | null;
+    charEffect?: EffectAsset | null;
+    backEffect?: EffectAsset | null;
+    auraEffect?: EffectAsset | null;
     characterBodyTexture: Texture2D;
 }
 
@@ -48,8 +55,11 @@ export interface CardResourceStats {
 
 /**
  * Cocos 3D view for a single collectible card:
- * Front (`card-holo.effect` single-pass layered composite), Back/Side/Character (`card-base.effect`),
- * shared back & glitter textures, and zero-allocation per-frame Uniform updates.
+ * - Front (`card-holo.effect`, or full composite fallback if holoEffect missing)
+ * - Back (`card-back.effect` with independent crest hover scale/glow)
+ * - Side (`card-base.effect`)
+ * - Character Quad (`card-character.effect` with Z-pop, blink, and Joy expression)
+ * - Back Aura Quad (`card-aura.effect` for unrevealed non-Common suspense glow)
  */
 export class CardView {
     public readonly root: Node;
@@ -61,95 +71,206 @@ export class CardView {
     private readonly backMesh: Mesh;
     private readonly sideMesh: Mesh;
     private readonly charMesh: Mesh;
+    private readonly auraMesh: Mesh | null;
 
     private readonly frontMat: Material;
     private readonly backMat: Material;
     private readonly sideMat: Material;
     private readonly charMat: Material;
+    private readonly auraMat: Material | null;
 
     private readonly frontBaseTex: Texture2D;
-    private readonly frontPlaqueTex: Texture2D;
+    private readonly frontPlaqueTex: Texture2D | null;
     private readonly sideTex: Texture2D;
-    private readonly charTex: Texture2D;
+    private readonly charBodyTex: Texture2D;
+    private readonly charJoyTex: Texture2D | null;
 
     // Shared across CardView instances; NEVER destroyed in instance `destroy()`.
-    private readonly sharedBackTex: Texture2D;
+    private readonly sharedBackBaseTex: Texture2D;
+    private readonly sharedBackCrestTex: Texture2D;
     private readonly sharedGlitterTex: Texture2D;
+    private readonly sharedEyeTex: Texture2D;
+    private readonly sharedMouthTex: Texture2D;
 
     private readonly frontNode: Node;
     private readonly backNode: Node;
     private readonly sideNode: Node;
     private readonly charNode: Node;
+    private readonly auraNode: Node | null;
 
+    // Pre-allocated uniform scratch buffers (zero per-frame heap churn in CardView)
+    private readonly optics: OpticalHoloParams = {
+        rxDeg: 0,
+        tiltRyDeg: 0,
+        nx: 0,
+        ny: 0,
+        px: 50,
+        py: 50,
+        pxNorm: 0.5,
+        pyNorm: 0.5,
+        hyp: 0,
+    };
+    private readonly packedUniforms: PackedCardHoloUniforms = createEmptyPackedHoloUniforms();
     private readonly tmpOptics = new Vec4();
     private readonly tmpStyleA = new Vec4();
     private readonly tmpStyleB = new Vec4();
     private readonly tmpStyleC = new Vec4();
     private readonly tmpDebug = new Vec4();
+    private readonly tmpFx = new Vec4(1, 0, 0, 0);
+
+    private readonly tmpEyeLeftRect = new Vec4();
+    private readonly tmpEyeRightRect = new Vec4();
+    private readonly tmpMouthRect = new Vec4();
+    private readonly tmpExprA = new Vec4(1, 1, 1, 0);
+    private readonly tmpExprB = new Vec4(0.86, 1, 1, 0);
+
+    private readonly tmpAuraBorder = new Vec4(0.5, 0.5, 0.5, 0);
+    private readonly tmpCrestParams = new Vec4(1, 0, 5 / 7, 0);
+    private readonly tmpAuraColor = new Vec4(0.227, 0.847, 1, 0);
+    private readonly tmpAuraSize = new Vec4(0.5 / 1.42, 0.5 / 1.3, 0.052 / 1.42, (1.4 * 1.3) / 1.42);
 
     private variant: CardFoilVariant = 'none';
     private holoEnabled = true;
     private debugLayer: HoloDebugLayerMode = 'composite';
-    private optics: OpticalHoloParams = computeOpticalHoloParams(0, 0);
     private holoConfig: CardHoloConfig;
     private readonly usingHoloShader: boolean;
+    private readonly usingCharShader: boolean;
+    private readonly usingBackShader: boolean;
+    private destroyed = false;
+
+    // Dirty guards to skip redundant GPU property uploads when stationary
+    private holoUniformsDirty = true;
+    private lastCharShadowAlpha = -1;
+    private lastEyeScaleY = -1;
+    private lastNormalOpacity = -1;
+    private lastNormalScale = -1;
+    private lastJoyOpacity = -1;
+    private lastJoyScale = -1;
+    private lastCharOverallOpacity = -1;
+    private lastCrestScale = -1;
+    private lastCrestGlow = -1;
+    private lastAuraBorderMix = -1;
+    private lastAuraAlpha = -1;
 
     constructor(parent: Node, card: CardDefinition, assets: CardViewAssets) {
         this.card = card;
         this.charLayout = computeCardCharQuadLayout(this.dims);
         this.holoConfig = resolveCardHoloConfig(card.rarity, this.variant);
         this.usingHoloShader = Boolean(assets.holoEffect);
+        this.usingCharShader = Boolean(assets.charEffect);
+        this.usingBackShader = Boolean(assets.backEffect);
+
+        if (!assets.holoEffect) {
+            console.error('[CardView] card-holo.effect missing; falling back to full composite front texture (plaque included).');
+        }
 
         this.root = new Node(`CardRoot_${card.id}`);
         this.root.parent = parent;
 
-        // Build meshes (4 primary meshes preserved)
+        // Meshes (`4` base + optional `-Z` back suspense aura quad = `5`)
         this.frontMesh = createCocosMeshFromRaw(buildCardFrontMesh(this.dims));
         this.backMesh = createCocosMeshFromRaw(buildCardBackMesh(this.dims));
         this.sideMesh = createCocosMeshFromRaw(buildCardSideMesh(this.dims));
         this.charMesh = createCocosMeshFromRaw(buildCardCharacterQuadMesh(this.charLayout));
+        this.auraMesh = assets.auraEffect
+            ? createCocosMeshFromRaw(buildCardBackAuraQuadMesh(this.dims, 1.42, 1.3))
+            : null;
 
-        // Build per-card Canvas textures + fetch shared back/glitter textures
-        this.frontBaseTex = CardPrintBuilder.buildFrontBaseTexture(card);
-        this.frontPlaqueTex = CardPrintBuilder.buildFrontPlaqueTexture(card, this.variant);
+        // Per-card owned textures + shared static textures
         this.sideTex = CardPrintBuilder.buildSideEdgeTexture(card.edgeColor);
-        this.charTex = CardPrintBuilder.buildCharacterTexture(card, assets.characterBodyTexture);
-        this.sharedBackTex = CardPrintBuilder.getSharedBackTexture();
         this.sharedGlitterTex = CardPrintBuilder.getSharedGlitterTexture();
+        this.sharedBackBaseTex = this.usingBackShader
+            ? CardPrintBuilder.getSharedBackBaseTexture()
+            : CardPrintBuilder.getSharedBackTexture();
+        this.sharedBackCrestTex = CardPrintBuilder.getSharedBackCrestTexture();
+        this.sharedEyeTex = CardPrintBuilder.getSharedEyeTexture();
+        this.sharedMouthTex = CardPrintBuilder.getSharedMouthTexture();
 
-        // Materials
+        if (this.usingHoloShader) {
+            this.frontBaseTex = CardPrintBuilder.buildFrontBaseTexture(card);
+            this.frontPlaqueTex = CardPrintBuilder.buildFrontPlaqueTexture(card, this.variant);
+        } else {
+            this.frontBaseTex = CardPrintBuilder.buildCompositeFrontFallbackTexture(card, this.variant);
+            this.frontPlaqueTex = null;
+        }
+
+        if (this.usingCharShader) {
+            this.charBodyTex = CardPrintBuilder.buildCharacterBodyTexture(assets.characterBodyTexture);
+            this.charJoyTex = CardPrintBuilder.buildCharacterJoyTexture(card);
+        } else {
+            this.charBodyTex = CardPrintBuilder.buildCharacterTexture(card, assets.characterBodyTexture);
+            this.charJoyTex = null;
+        }
+
+        // Front Material
         this.frontMat = new Material();
         if (assets.holoEffect) {
             this.frontMat.initialize({ effectAsset: assets.holoEffect, technique: 0 });
             this.frontMat.setProperty('basePrintTex', this.frontBaseTex);
-            this.frontMat.setProperty('plaqueTex', this.frontPlaqueTex);
+            this.frontMat.setProperty('plaqueTex', this.frontPlaqueTex!);
             this.frontMat.setProperty('glitterTex', this.sharedGlitterTex);
+            this.frontMat.setProperty('fxParams', this.tmpFx);
         } else {
             this.frontMat.initialize({ effectAsset: assets.baseEffect, technique: 0 });
             this.frontMat.setProperty('mainTexture', this.frontBaseTex);
             this.frontMat.setProperty('mainColor', Color.WHITE);
         }
 
+        // Back Material
         this.backMat = new Material();
-        this.backMat.initialize({ effectAsset: assets.baseEffect, technique: 0 });
-        this.backMat.setProperty('mainTexture', this.sharedBackTex);
-        this.backMat.setProperty('mainColor', Color.WHITE);
+        if (assets.backEffect) {
+            this.backMat.initialize({ effectAsset: assets.backEffect, technique: 0 });
+            this.backMat.setProperty('backBaseTex', this.sharedBackBaseTex);
+            this.backMat.setProperty('crestTex', this.sharedBackCrestTex);
+            this.backMat.setProperty('auraBorderParams', this.tmpAuraBorder);
+            this.backMat.setProperty('crestParams', this.tmpCrestParams);
+        } else {
+            this.backMat.initialize({ effectAsset: assets.baseEffect, technique: 0 });
+            this.backMat.setProperty('mainTexture', this.sharedBackBaseTex);
+            this.backMat.setProperty('mainColor', Color.WHITE);
+        }
 
+        // Side Material
         this.sideMat = new Material();
         this.sideMat.initialize({ effectAsset: assets.baseEffect, technique: 0 });
         this.sideMat.setProperty('mainTexture', this.sideTex);
         this.sideMat.setProperty('mainColor', Color.WHITE);
 
+        // Character Material
         this.charMat = new Material();
-        this.charMat.initialize({ effectAsset: assets.baseEffect, technique: 1 });
-        this.charMat.setProperty('mainTexture', this.charTex);
-        this.charMat.setProperty('mainColor', Color.WHITE);
+        if (assets.charEffect) {
+            this.charMat.initialize({ effectAsset: assets.charEffect, technique: 0 });
+            this.charMat.setProperty('bodyTex', this.charBodyTex);
+            this.charMat.setProperty('eyeTex', this.sharedEyeTex);
+            this.charMat.setProperty('mouthTex', this.sharedMouthTex);
+            this.charMat.setProperty('joyTex', this.charJoyTex!);
+            this.syncCharacterRigUniforms();
+        } else {
+            this.charMat.initialize({ effectAsset: assets.baseEffect, technique: 1 });
+            this.charMat.setProperty('mainTexture', this.charBodyTex);
+            this.charMat.setProperty('mainColor', Color.WHITE);
+        }
+
+        // Back Aura Material
+        if (assets.auraEffect && this.auraMesh) {
+            this.auraMat = new Material();
+            this.auraMat.initialize({ effectAsset: assets.auraEffect, technique: 0 });
+            this.auraMat.setProperty('auraColorParams', this.tmpAuraColor);
+            this.auraMat.setProperty('auraSizeParams', this.tmpAuraSize);
+        } else {
+            this.auraMat = null;
+        }
 
         // Assemble nodes
         this.frontNode = this.createPartNode('CardFront', this.frontMesh, this.frontMat);
         this.backNode = this.createPartNode('CardBack', this.backMesh, this.backMat);
         this.sideNode = this.createPartNode('CardSide', this.sideMesh, this.sideMat);
         this.charNode = this.createPartNode('CardCharacter', this.charMesh, this.charMat);
+        this.auraNode =
+            this.auraMesh && this.auraMat ? this.createPartNode('CardBackAura', this.auraMesh, this.auraMat) : null;
+        if (this.auraNode) {
+            this.auraNode.active = false;
+        }
 
         this.charNode.setPosition(
             this.charLayout.centerX,
@@ -157,64 +278,276 @@ export class CardView {
             this.charLayout.frontZ + this.charLayout.popZ,
         );
 
-        this.syncHoloUniforms();
+        this.syncHoloUniforms(true);
     }
 
     /** Switches displayed card definition in-place without allocating new meshes/materials/textures. */
     public setCard(card: CardDefinition, characterBodyTexture: Texture2D): void {
+        if (this.destroyed) return;
         this.card = card;
         this.holoConfig = resolveCardHoloConfig(card.rarity, this.variant);
-        CardPrintBuilder.buildFrontBaseTexture(card, this.frontBaseTex);
-        CardPrintBuilder.buildFrontPlaqueTexture(card, this.variant, this.frontPlaqueTex);
-        CardPrintBuilder.buildSideEdgeTexture(card.edgeColor, this.sideTex);
-        CardPrintBuilder.buildCharacterTexture(card, characterBodyTexture, this.charTex);
-        if (this.usingHoloShader) {
+
+        if (this.usingHoloShader && this.frontPlaqueTex) {
+            CardPrintBuilder.buildFrontBaseTexture(card, this.frontBaseTex);
+            CardPrintBuilder.buildFrontPlaqueTexture(card, this.variant, this.frontPlaqueTex);
             this.frontMat.setProperty('basePrintTex', this.frontBaseTex);
             this.frontMat.setProperty('plaqueTex', this.frontPlaqueTex);
         } else {
+            CardPrintBuilder.buildCompositeFrontFallbackTexture(card, this.variant, this.frontBaseTex);
             this.frontMat.setProperty('mainTexture', this.frontBaseTex);
         }
+
+        CardPrintBuilder.buildSideEdgeTexture(card.edgeColor, this.sideTex);
         this.sideMat.setProperty('mainTexture', this.sideTex);
-        this.charMat.setProperty('mainTexture', this.charTex);
-        this.syncHoloUniforms();
+
+        if (this.usingCharShader && this.charJoyTex) {
+            CardPrintBuilder.buildCharacterBodyTexture(characterBodyTexture, this.charBodyTex);
+            CardPrintBuilder.buildCharacterJoyTexture(card, this.charJoyTex);
+            this.charMat.setProperty('bodyTex', this.charBodyTex);
+            this.charMat.setProperty('joyTex', this.charJoyTex);
+            this.syncCharacterRigUniforms();
+        } else {
+            CardPrintBuilder.buildCharacterTexture(card, characterBodyTexture, this.charBodyTex);
+            this.charMat.setProperty('mainTexture', this.charBodyTex);
+        }
+
+        this.holoUniformsDirty = true;
+        this.syncHoloUniforms(true);
     }
 
     public setFoilVariant(variant: CardFoilVariant): void {
-        if (this.variant === variant) return;
+        if (this.destroyed || this.variant === variant) return;
         this.variant = variant;
         this.holoConfig = resolveCardHoloConfig(this.card.rarity, this.variant);
-        CardPrintBuilder.buildFrontPlaqueTexture(this.card, this.variant, this.frontPlaqueTex);
-        if (this.usingHoloShader) {
+        if (this.usingHoloShader && this.frontPlaqueTex) {
+            CardPrintBuilder.buildFrontPlaqueTexture(this.card, this.variant, this.frontPlaqueTex);
             this.frontMat.setProperty('plaqueTex', this.frontPlaqueTex);
+        } else {
+            CardPrintBuilder.buildCompositeFrontFallbackTexture(this.card, this.variant, this.frontBaseTex);
+            this.frontMat.setProperty('mainTexture', this.frontBaseTex);
         }
-        this.syncHoloUniforms();
+        this.holoUniformsDirty = true;
+        this.syncHoloUniforms(true);
     }
 
     public setHoloEnabled(enabled: boolean): void {
-        if (this.holoEnabled === enabled) return;
+        if (this.destroyed || this.holoEnabled === enabled) return;
         this.holoEnabled = enabled;
-        this.syncHoloUniforms();
+        this.holoUniformsDirty = true;
+        this.syncHoloUniforms(true);
     }
 
     public setDebugLayerMode(mode: HoloDebugLayerMode): void {
-        if (this.debugLayer === mode) return;
+        if (this.destroyed || this.debugLayer === mode) return;
         this.debugLayer = mode;
-        this.syncHoloUniforms();
+        this.holoUniformsDirty = true;
+        this.syncHoloUniforms(true);
     }
 
     /** Updates shader uniforms from CSS-convention optical tilt degrees (`[-24, +24]`). */
     public setOpticalTilt(rxDeg: number, tiltRyDeg: number): void {
-        this.optics = computeOpticalHoloParams(rxDeg, tiltRyDeg);
-        this.syncHoloUniforms();
+        if (this.destroyed) return;
+        const prevPx = this.optics.pxNorm;
+        const prevPy = this.optics.pyNorm;
+        const prevHyp = this.optics.hyp;
+        computeOpticalHoloParamsInto(rxDeg, tiltRyDeg, this.optics);
+        if (
+            Math.abs(prevPx - this.optics.pxNorm) > 1e-4 ||
+            Math.abs(prevPy - this.optics.pyNorm) > 1e-4 ||
+            Math.abs(prevHyp - this.optics.hyp) > 1e-4
+        ) {
+            this.holoUniformsDirty = true;
+        }
+        this.syncHoloUniforms(false);
     }
 
     public setHoloParams(params: OpticalHoloParams): void {
-        this.optics = params;
-        this.syncHoloUniforms();
+        if (this.destroyed) return;
+        this.optics.rxDeg = params.rxDeg;
+        this.optics.tiltRyDeg = params.tiltRyDeg;
+        this.optics.nx = params.nx;
+        this.optics.ny = params.ny;
+        this.optics.px = params.px;
+        this.optics.py = params.py;
+        this.optics.pxNorm = params.pxNorm;
+        this.optics.pyNorm = params.pyNorm;
+        this.optics.hyp = params.hyp;
+        this.holoUniformsDirty = true;
+        this.syncHoloUniforms(false);
     }
 
     public setEulerAngles(rx: number, ry: number, rz: number): void {
+        if (this.destroyed) return;
+        this.root.setPosition(0, 0, 0);
+        this.root.setScale(1, 1, 1);
         this.root.setRotationFromEuler(rx, ry, rz);
+    }
+
+    /** Restores default S2.3.2 material debug presentation (full character popped, no back aura). */
+    public setMaterialDebugPresentation(): void {
+        if (this.destroyed) return;
+        this.charNode.active = true;
+        this.charNode.setPosition(
+            this.charLayout.centerX,
+            this.charLayout.centerY,
+            this.charLayout.frontZ + this.charLayout.popZ,
+        );
+        if (this.usingCharShader) {
+            this.tmpExprA.set(1, 1, 1, 0);
+            this.tmpExprB.set(0.86, 1, this.card.character.rigged !== false ? 1 : 0, 0);
+            this.charMat.setProperty('exprParamsA', this.tmpExprA);
+            this.charMat.setProperty('exprParamsB', this.tmpExprB);
+            this.lastEyeScaleY = 1;
+            this.lastNormalOpacity = 1;
+            this.lastNormalScale = 1;
+            this.lastJoyOpacity = 0;
+            this.lastJoyScale = 0.86;
+            this.lastCharOverallOpacity = 1;
+        }
+        if (this.usingHoloShader && Math.abs(this.lastCharShadowAlpha - 1) > 1e-3) {
+            this.tmpFx.set(1, 0, 0, 0);
+            this.frontMat.setProperty('fxParams', this.tmpFx);
+            this.lastCharShadowAlpha = 1;
+        }
+        if (this.auraNode) {
+            this.auraNode.active = false;
+            this.lastAuraAlpha = 0;
+        }
+        if (this.usingBackShader) {
+            this.tmpAuraBorder.set(0.5, 0.5, 0.5, 0);
+            this.tmpCrestParams.set(1, 0, 5 / 7, 0);
+            this.backMat.setProperty('auraBorderParams', this.tmpAuraBorder);
+            this.backMat.setProperty('crestParams', this.tmpCrestParams);
+            this.lastAuraBorderMix = 0;
+            this.lastCrestScale = 1;
+            this.lastCrestGlow = 0;
+        }
+    }
+
+    /** Applies one frame from `CardMotionController.step()` with zero heap allocations. */
+    public applyMotionFrame(frame: CardMotionFrame): void {
+        if (this.destroyed) return;
+
+        this.root.setPosition(frame.worldPosition[0], frame.worldPosition[1], frame.worldPosition[2]);
+        this.root.setRotation(
+            frame.worldQuaternion[0],
+            frame.worldQuaternion[1],
+            frame.worldQuaternion[2],
+            frame.worldQuaternion[3],
+        );
+        this.root.setScale(frame.worldScale, frame.worldScale, frame.worldScale);
+
+        // Character 90° pop-out & visibility
+        const charVisible = frame.charOpacity > 0.002;
+        if (this.charNode.active !== charVisible) {
+            this.charNode.active = charVisible;
+        }
+        if (charVisible) {
+            this.charNode.setPosition(
+                this.charLayout.centerX,
+                this.charLayout.centerY,
+                this.charLayout.frontZ + frame.charPopWorldZOffset,
+            );
+            if (this.usingCharShader) {
+                const exp = frame.expression;
+                if (
+                    Math.abs(exp.eyeScaleY - this.lastEyeScaleY) > 1e-3 ||
+                    Math.abs(exp.normalOpacity - this.lastNormalOpacity) > 1e-3 ||
+                    Math.abs(exp.normalScale - this.lastNormalScale) > 1e-3 ||
+                    Math.abs(exp.joyOpacity - this.lastJoyOpacity) > 1e-3 ||
+                    Math.abs(exp.joyScale - this.lastJoyScale) > 1e-3 ||
+                    Math.abs(frame.charOpacity - this.lastCharOverallOpacity) > 1e-3
+                ) {
+                    this.tmpExprA.set(exp.eyeScaleY, exp.normalOpacity, exp.normalScale, exp.joyOpacity);
+                    this.tmpExprB.set(
+                        exp.joyScale,
+                        frame.charOpacity,
+                        this.card.character.rigged !== false ? 1 : 0,
+                        0,
+                    );
+                    this.charMat.setProperty('exprParamsA', this.tmpExprA);
+                    this.charMat.setProperty('exprParamsB', this.tmpExprB);
+                    this.lastEyeScaleY = exp.eyeScaleY;
+                    this.lastNormalOpacity = exp.normalOpacity;
+                    this.lastNormalScale = exp.normalScale;
+                    this.lastJoyOpacity = exp.joyOpacity;
+                    this.lastJoyScale = exp.joyScale;
+                    this.lastCharOverallOpacity = frame.charOpacity;
+                }
+            }
+        }
+
+        // Front holo & floor shadow only update once front crosses 90° threshold
+        if (frame.frontShown) {
+            const prevPx = this.optics.pxNorm;
+            const prevPy = this.optics.pyNorm;
+            const prevHyp = this.optics.hyp;
+            this.optics.rxDeg = frame.optics.rxDeg;
+            this.optics.tiltRyDeg = frame.optics.tiltRyDeg;
+            this.optics.nx = frame.optics.nx;
+            this.optics.ny = frame.optics.ny;
+            this.optics.px = frame.optics.px;
+            this.optics.py = frame.optics.py;
+            this.optics.pxNorm = frame.optics.pxNorm;
+            this.optics.pyNorm = frame.optics.pyNorm;
+            this.optics.hyp = frame.optics.hyp;
+            if (
+                Math.abs(prevPx - this.optics.pxNorm) > 1e-4 ||
+                Math.abs(prevPy - this.optics.pyNorm) > 1e-4 ||
+                Math.abs(prevHyp - this.optics.hyp) > 1e-4
+            ) {
+                this.holoUniformsDirty = true;
+            }
+            this.syncHoloUniforms(false);
+
+            if (this.usingHoloShader && Math.abs(frame.charShadowAlpha - this.lastCharShadowAlpha) > 1e-3) {
+                this.tmpFx.set(frame.charShadowAlpha, 0, 0, 0);
+                this.frontMat.setProperty('fxParams', this.tmpFx);
+                this.lastCharShadowAlpha = frame.charShadowAlpha;
+            }
+        }
+
+        // Back suspense outer aura + back crest independent scale/glow
+        const ba = frame.backAura;
+        if (this.auraNode && this.auraMat) {
+            const auraVisible = ba.active && ba.glowAlpha > 0.002;
+            if (this.auraNode.active !== auraVisible) {
+                this.auraNode.active = auraVisible;
+            }
+            if (
+                auraVisible &&
+                (Math.abs(ba.glowAlpha - this.lastAuraAlpha) > 1e-3 ||
+                    ba.pulsePhase > 0 ||
+                    Math.abs(this.tmpAuraColor.x - ba.glowRgb[0]) > 1e-3 ||
+                    Math.abs(this.tmpAuraColor.y - ba.glowRgb[1]) > 1e-3 ||
+                    Math.abs(this.tmpAuraColor.z - ba.glowRgb[2]) > 1e-3)
+            ) {
+                this.tmpAuraColor.set(ba.glowRgb[0], ba.glowRgb[1], ba.glowRgb[2], ba.glowAlpha);
+                this.auraMat.setProperty('auraColorParams', this.tmpAuraColor);
+                this.lastAuraAlpha = ba.glowAlpha;
+            }
+        }
+
+        if (this.usingBackShader) {
+            const borderMix = ba.active ? 1 : 0;
+            if (
+                Math.abs(borderMix - this.lastAuraBorderMix) > 1e-3 ||
+                Math.abs(ba.crestScale - this.lastCrestScale) > 1e-3 ||
+                Math.abs(ba.crestGlow - this.lastCrestGlow) > 1e-3 ||
+                (ba.active &&
+                    (Math.abs(this.tmpAuraBorder.x - ba.borderRgb[0]) > 1e-3 ||
+                        Math.abs(this.tmpAuraBorder.y - ba.borderRgb[1]) > 1e-3 ||
+                        Math.abs(this.tmpAuraBorder.z - ba.borderRgb[2]) > 1e-3))
+            ) {
+                this.tmpAuraBorder.set(ba.borderRgb[0], ba.borderRgb[1], ba.borderRgb[2], borderMix);
+                this.tmpCrestParams.set(ba.crestScale, ba.crestGlow, 5 / 7, 0);
+                this.backMat.setProperty('auraBorderParams', this.tmpAuraBorder);
+                this.backMat.setProperty('crestParams', this.tmpCrestParams);
+                this.lastAuraBorderMix = borderMix;
+                this.lastCrestScale = ba.crestScale;
+                this.lastCrestGlow = ba.crestGlow;
+            }
+        }
     }
 
     public getOptics(): OpticalHoloParams {
@@ -234,54 +567,127 @@ export class CardView {
     }
 
     public getMeshCount(): number {
-        return 4;
+        return this.auraMesh ? 5 : 4;
     }
 
     public getCharPopWorldZ(): number {
-        return this.charLayout.frontZ + this.charLayout.popZ;
+        return this.charNode.position.z;
     }
 
     public getResourceStats(): CardResourceStats {
-        // Owned: frontBase (1024x1434), frontPlaque (1024x1434), char (512x512), side (16x64)
-        const ownedBytes = 1024 * 1434 * 4 * 2 + 512 * 512 * 4 + 16 * 64 * 4;
+        // Owned: frontBase (1024x1434), frontPlaque (1024x1434 or 0), charBody (512x512), charJoy (512x512 or 0), side (16x64)
+        const ownedBytes =
+            1024 * 1434 * 4 * (this.frontPlaqueTex ? 2 : 1) +
+            512 * 512 * 4 * (this.charJoyTex ? 2 : 1) +
+            16 * 64 * 4;
+        const ownedCount = 2 + (this.frontPlaqueTex ? 1 : 0) + (this.charJoyTex ? 1 : 0) + 1;
+        const sharedCount = 1 + (this.usingBackShader ? 2 : 1) + (this.usingCharShader ? 2 : 0);
         return {
-            meshCount: 4,
-            materialCount: 4,
-            ownedTextureCount: 4,
-            sharedTextureCount: 2,
+            meshCount: this.auraMesh ? 5 : 4,
+            materialCount: this.auraMat ? 5 : 4,
+            ownedTextureCount: ownedCount,
+            sharedTextureCount: sharedCount,
             estimatedTotalBytes: ownedBytes,
         };
     }
 
     public destroy(): void {
+        if (this.destroyed) return;
+        this.destroyed = true;
+
         this.frontMesh.destroy();
         this.backMesh.destroy();
         this.sideMesh.destroy();
         this.charMesh.destroy();
+        this.auraMesh?.destroy();
 
         this.frontMat.destroy();
         this.backMat.destroy();
         this.sideMat.destroy();
         this.charMat.destroy();
+        this.auraMat?.destroy();
 
         this.frontBaseTex.destroy();
-        this.frontPlaqueTex.destroy();
+        this.frontPlaqueTex?.destroy();
         this.sideTex.destroy();
-        this.charTex.destroy();
+        this.charBodyTex.destroy();
+        this.charJoyTex?.destroy();
 
         if (this.root.isValid) {
             this.root.destroy();
         }
     }
 
-    private syncHoloUniforms(): void {
+    private syncCharacterRigUniforms(): void {
+        const rig = this.card.character;
+        if (rig.rigged !== false && rig.eyeLeft && rig.eyeRight && rig.mouth) {
+            const ewL = rig.eyeLeft.size * 0.01;
+            const ehL = ewL * 1.18;
+            const ewR = rig.eyeRight.size * 0.01;
+            const ehR = ewR * 1.18;
+            const mw = rig.mouth.width * 0.01;
+            const mh = mw * 0.5;
+            this.tmpEyeLeftRect.set(rig.eyeLeft.x * 0.01, rig.eyeLeft.y * 0.01, ewL, ehL);
+            this.tmpEyeRightRect.set(rig.eyeRight.x * 0.01, rig.eyeRight.y * 0.01, ewR, ehR);
+            this.tmpMouthRect.set(rig.mouth.x * 0.01, rig.mouth.y * 0.01, mw, mh);
+        } else {
+            this.tmpEyeLeftRect.set(0, 0, 0, 0);
+            this.tmpEyeRightRect.set(0, 0, 0, 0);
+            this.tmpMouthRect.set(0, 0, 0, 0);
+        }
+        this.tmpExprA.set(1, 1, 1, 0);
+        this.tmpExprB.set(0.86, 1, rig.rigged !== false ? 1 : 0, 0);
+
+        this.charMat.setProperty('eyeLeftRect', this.tmpEyeLeftRect);
+        this.charMat.setProperty('eyeRightRect', this.tmpEyeRightRect);
+        this.charMat.setProperty('mouthRect', this.tmpMouthRect);
+        this.charMat.setProperty('exprParamsA', this.tmpExprA);
+        this.charMat.setProperty('exprParamsB', this.tmpExprB);
+
+        this.lastEyeScaleY = 1;
+        this.lastNormalOpacity = 1;
+        this.lastNormalScale = 1;
+        this.lastJoyOpacity = 0;
+        this.lastJoyScale = 0.86;
+        this.lastCharOverallOpacity = 1;
+    }
+
+    private syncHoloUniforms(force: boolean): void {
         if (!this.usingHoloShader) return;
-        const packed = packHoloUniforms(this.holoConfig, this.optics, this.holoEnabled, this.debugLayer);
-        this.tmpOptics.set(packed.opticsParams[0], packed.opticsParams[1], packed.opticsParams[2], packed.opticsParams[3]);
-        this.tmpStyleA.set(packed.holoStyleA[0], packed.holoStyleA[1], packed.holoStyleA[2], packed.holoStyleA[3]);
-        this.tmpStyleB.set(packed.holoStyleB[0], packed.holoStyleB[1], packed.holoStyleB[2], packed.holoStyleB[3]);
-        this.tmpStyleC.set(packed.holoStyleC[0], packed.holoStyleC[1], packed.holoStyleC[2], packed.holoStyleC[3]);
-        this.tmpDebug.set(packed.debugParams[0], packed.debugParams[1], packed.debugParams[2], packed.debugParams[3]);
+        if (!force && !this.holoUniformsDirty) return;
+        this.holoUniformsDirty = false;
+
+        packHoloUniformsInto(this.holoConfig, this.optics, this.holoEnabled, this.debugLayer, this.packedUniforms);
+        this.tmpOptics.set(
+            this.packedUniforms.opticsParams[0],
+            this.packedUniforms.opticsParams[1],
+            this.packedUniforms.opticsParams[2],
+            this.packedUniforms.opticsParams[3],
+        );
+        this.tmpStyleA.set(
+            this.packedUniforms.holoStyleA[0],
+            this.packedUniforms.holoStyleA[1],
+            this.packedUniforms.holoStyleA[2],
+            this.packedUniforms.holoStyleA[3],
+        );
+        this.tmpStyleB.set(
+            this.packedUniforms.holoStyleB[0],
+            this.packedUniforms.holoStyleB[1],
+            this.packedUniforms.holoStyleB[2],
+            this.packedUniforms.holoStyleB[3],
+        );
+        this.tmpStyleC.set(
+            this.packedUniforms.holoStyleC[0],
+            this.packedUniforms.holoStyleC[1],
+            this.packedUniforms.holoStyleC[2],
+            this.packedUniforms.holoStyleC[3],
+        );
+        this.tmpDebug.set(
+            this.packedUniforms.debugParams[0],
+            this.packedUniforms.debugParams[1],
+            this.packedUniforms.debugParams[2],
+            this.packedUniforms.debugParams[3],
+        );
 
         this.frontMat.setProperty('opticsParams', this.tmpOptics);
         this.frontMat.setProperty('holoStyleA', this.tmpStyleA);

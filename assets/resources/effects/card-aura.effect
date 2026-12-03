@@ -1,0 +1,85 @@
+CCEffect %{
+  techniques:
+  - name: transparent
+    passes:
+    - vert: card-aura-vs:vert
+      frag: card-aura-fs:frag
+      rasterizerState:
+        cullMode: back
+      depthStencilState:
+        depthTest: true
+        depthWrite: false
+      blendState:
+        targets:
+        - blend: true
+          blendSrc: src_alpha
+          blendDst: one_minus_src_alpha
+          blendSrcAlpha: src_alpha
+          blendDstAlpha: one_minus_src_alpha
+      properties:
+        auraColorParams: { value: [0.227, 0.847, 1.0, 0.0] }
+        auraSizeParams:  { value: [0.362, 0.391, 0.0377, 1.4] }
+}%
+
+CCProgram card-aura-vs %{
+  precision highp float;
+  #include <legacy/input>
+  #include <builtin/uniforms/cc-global>
+  #include <legacy/decode-base>
+  #include <legacy/local-batch>
+
+  out vec2 v_uv;
+
+  vec4 vert () {
+    vec4 position;
+    CCVertInput(position);
+
+    mat4 matWorld;
+    CCGetWorldMatrix(matWorld);
+    v_uv = a_texCoord;
+
+    return cc_matProj * (cc_matView * matWorld) * position;
+  }
+}%
+
+CCProgram card-aura-fs %{
+  precision highp float;
+  #include <legacy/output>
+
+  in vec2 v_uv;
+
+  uniform CardAuraUniforms {
+    vec4 auraColorParams; // rgb: glow color, a: glow alpha (0..1)
+    vec4 auraSizeParams;  // x: cardHalfWInQuad, y: cardHalfHInQuad, z: cornerRInQuad, w: quadAspect (h/w)
+  };
+
+  float roundedRectSdf(vec2 p, vec2 b, float r) {
+    vec2 q = abs(p) - (b - vec2(r));
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+  }
+
+  vec4 frag () {
+    float alphaIn = clamp(auraColorParams.a, 0.0, 1.0);
+    if (alphaIn < 0.002) discard;
+
+    float quadAspect = max(0.2, auraSizeParams.w);
+    vec2 p = vec2(v_uv.x - 0.5, (v_uv.y - 0.5) * quadAspect);
+    vec2 halfExt = vec2(auraSizeParams.x, auraSizeParams.y * quadAspect);
+    float dist = roundedRectSdf(p, halfExt, auraSizeParams.z);
+
+    // Inside card back footprint: stay invisible; right outside edge: crisp rim + smooth CSS blur halo
+    if (dist < -0.002) discard;
+
+    float rim = exp(-max(0.0, dist) * 165.0) * 0.92;
+    float spread = max(0.0, dist - 0.012);
+    float outerHalo = exp(-spread * 24.0) * 0.85;
+    float alpha = clamp((rim + outerHalo) * alphaIn, 0.0, 1.0);
+    // Smooth outer quad boundary fade to avoid hard edge clipping
+    float edgeFadeX = smoothstep(0.0, 0.08, min(v_uv.x, 1.0 - v_uv.x));
+    float edgeFadeY = smoothstep(0.0, 0.08, min(v_uv.y, 1.0 - v_uv.y));
+    alpha *= edgeFadeX * edgeFadeY;
+
+    if (alpha < 0.004) discard;
+    return CCFragOutput(vec4(auraColorParams.rgb, alpha));
+  }
+}%

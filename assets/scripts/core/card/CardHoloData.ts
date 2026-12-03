@@ -103,26 +103,47 @@ function clamp01(v: number): number {
 }
 
 /**
- * Computes optical holo parameters from tilt-only Euler angles (`main.js:2336-2340`).
+ * Computes optical holo parameters into a reusable output object (zero allocation).
  * Never feed 180-deg flip angle into `tiltRyDeg`.
  */
-export function computeOpticalHoloParams(rxDeg: number, tiltRyDeg: number): OpticalHoloParams {
+export function computeOpticalHoloParamsInto(
+    rxDeg: number,
+    tiltRyDeg: number,
+    out: OpticalHoloParams,
+): OpticalHoloParams {
     const nx = clamp(tiltRyDeg / HOLO_MAX_TILT_DEG, -1, 1);
     const ny = clamp(rxDeg / HOLO_MAX_TILT_DEG, -1, 1);
     const px = 50 + nx * 50;
     const py = 50 - ny * 50;
     const hyp = Math.min(1, Math.hypot(nx, ny));
-    return {
-        rxDeg,
-        tiltRyDeg,
-        nx,
-        ny,
-        px,
-        py,
-        pxNorm: px * 0.01,
-        pyNorm: py * 0.01,
-        hyp,
-    };
+    out.rxDeg = rxDeg;
+    out.tiltRyDeg = tiltRyDeg;
+    out.nx = nx;
+    out.ny = ny;
+    out.px = px;
+    out.py = py;
+    out.pxNorm = px * 0.01;
+    out.pyNorm = py * 0.01;
+    out.hyp = hyp;
+    return out;
+}
+
+/**
+ * Computes optical holo parameters from tilt-only Euler angles (`main.js:2336-2340`).
+ * Never feed 180-deg flip angle into `tiltRyDeg`.
+ */
+export function computeOpticalHoloParams(rxDeg: number, tiltRyDeg: number): OpticalHoloParams {
+    return computeOpticalHoloParamsInto(rxDeg, tiltRyDeg, {
+        rxDeg: 0,
+        tiltRyDeg: 0,
+        nx: 0,
+        ny: 0,
+        px: 50,
+        py: 50,
+        pxNorm: 0.5,
+        pyNorm: 0.5,
+        hyp: 0,
+    });
 }
 
 /**
@@ -135,6 +156,68 @@ export function cssTiltToCocosEuler(
     flipRyDeg = 0,
 ): [number, number, number] {
     return [-cssRxDeg, flipRyDeg + cssTiltRyDeg, 0];
+}
+
+const DEG_TO_RAD = Math.PI / 180;
+
+/**
+ * Converts full CSS transform rotation chain `rotateZ(rz) rotateX(rx) rotateY(totalRy)`
+ * into an exact right-handed Cocos quaternion `[x, y, z, w]` matching:
+ * `S * Rz_css(rz) * Rx_css(rx) * Ry_css(totalRy) * S = Rz(-rz) * Rx(-rx) * Ry(+totalRy)`.
+ */
+export function cssCardRotationToQuat(
+    cssRzDeg: number,
+    cssRxDeg: number,
+    cssTotalRyDeg: number,
+    out: [number, number, number, number] = [0, 0, 0, 1],
+): [number, number, number, number] {
+    const hz = (-cssRzDeg * DEG_TO_RAD) * 0.5;
+    const hx = (-cssRxDeg * DEG_TO_RAD) * 0.5;
+    const hy = (cssTotalRyDeg * DEG_TO_RAD) * 0.5;
+
+    const sz = Math.sin(hz);
+    const cz = Math.cos(hz);
+    const sx = Math.sin(hx);
+    const cx = Math.cos(hx);
+    const sy = Math.sin(hy);
+    const cy = Math.cos(hy);
+
+    // qXY = qX(sx, 0, 0, cx) * qY(0, sy, 0, cy) -> i*j = +k
+    const xyW = cx * cy;
+    const xyX = sx * cy;
+    const xyY = cx * sy;
+    const xyZ = sx * sy;
+
+    // q = qZ(cz, sz) * qXY
+    out[0] = cz * xyX - sz * xyY;
+    out[1] = cz * xyY + sz * xyX;
+    out[2] = sz * xyW + cz * xyZ;
+    out[3] = cz * xyW - sz * xyZ;
+    return out;
+}
+
+export const CSS_PERSPECTIVE_PX = 1400;
+
+/**
+ * Maps CSS `translate3d(x, y, z)` (`perspective: 1400px`) into Cocos world space `[wx, wy, wz]`
+ * preserving both linear screen translation (`Y` inverted) and exact `1400 / (1400 - z)` depth scaling.
+ */
+export function mapCssPoseToCocosWorld(
+    cssX: number,
+    cssY: number,
+    cssZ: number,
+    referenceCardWidthCss: number,
+    cardWorldWidth: number,
+    cameraDistanceZ: number,
+    out: [number, number, number] = [0, 0, 0],
+): [number, number, number] {
+    const safeRefW = Math.max(1e-3, referenceCardWidthCss);
+    const cssPxToWorld = cardWorldWidth / safeRefW;
+    const clampedZ = Math.min(cssZ, CSS_PERSPECTIVE_PX - 120);
+    out[0] = cssX * cssPxToWorld;
+    out[1] = -cssY * cssPxToWorld;
+    out[2] = cameraDistanceZ * (clampedZ / CSS_PERSPECTIVE_PX);
+    return out;
 }
 
 /**
@@ -361,42 +444,61 @@ export function debugLayerModeToIndex(mode: HoloDebugLayerMode): number {
     return idx >= 0 ? idx : 0;
 }
 
-export function packHoloUniforms(
+export function createEmptyPackedHoloUniforms(): PackedCardHoloUniforms {
+    return {
+        opticsParams: [0.5, 0.5, 0, 1],
+        holoStyleA: [0.28, 0.22, 0.06, 0],
+        holoStyleB: [0.74, 1.48, 1.42, 4.0],
+        holoStyleC: [0, 0, 0, 1],
+        debugParams: [0, 2.0, 2.8, 0],
+    };
+}
+
+export function packHoloUniformsInto(
     config: CardHoloConfig,
     optics: OpticalHoloParams,
     holoEnabled: boolean,
-    debugLayer: HoloDebugLayerMode = 'composite',
+    debugLayer: HoloDebugLayerMode,
+    out: PackedCardHoloUniforms,
 ): PackedCardHoloUniforms {
     const cardRefW = HOLO_REFERENCE_CARD_WIDTH_PX;
     const cardRefH = cardRefW * 1.4;
     const repeatX = cardRefW / Math.max(1, config.glitterTilePx);
     const repeatY = cardRefH / Math.max(1, config.glitterTilePx);
 
-    return {
-        opticsParams: [optics.pxNorm, optics.pyNorm, optics.hyp, holoEnabled ? 1 : 0],
-        holoStyleA: [
-            computeHoloOpacity(config, optics.hyp),
-            computeGlareOpacity(config, optics.hyp),
-            computeClearcoatSpotAlpha(config, optics.hyp),
-            config.blendMode === 'overlay' ? 1 : 0,
-        ],
-        holoStyleB: [
-            config.brightness,
-            config.contrast,
-            config.saturate,
-            config.rainbowBgScale,
-        ],
-        holoStyleC: [
-            config.windowMaskOnly ? 1 : 0,
-            config.beamMode === 'secret' ? 2 : config.beamMode === 'ultra' ? 1 : 0,
-            config.glitterOnMain ? 1 : 0,
-            config.glitterAfterEnabled ? 1 : 0,
-        ],
-        debugParams: [
-            debugLayerModeToIndex(debugLayer),
-            repeatX,
-            repeatY,
-            config.hasGoldRim ? 1 : 0,
-        ],
-    };
+    out.opticsParams[0] = optics.pxNorm;
+    out.opticsParams[1] = optics.pyNorm;
+    out.opticsParams[2] = optics.hyp;
+    out.opticsParams[3] = holoEnabled ? 1 : 0;
+
+    out.holoStyleA[0] = computeHoloOpacity(config, optics.hyp);
+    out.holoStyleA[1] = computeGlareOpacity(config, optics.hyp);
+    out.holoStyleA[2] = computeClearcoatSpotAlpha(config, optics.hyp);
+    out.holoStyleA[3] = config.blendMode === 'overlay' ? 1 : 0;
+
+    out.holoStyleB[0] = config.brightness;
+    out.holoStyleB[1] = config.contrast;
+    out.holoStyleB[2] = config.saturate;
+    out.holoStyleB[3] = config.rainbowBgScale;
+
+    out.holoStyleC[0] = config.windowMaskOnly ? 1 : 0;
+    out.holoStyleC[1] = config.beamMode === 'secret' ? 2 : config.beamMode === 'ultra' ? 1 : 0;
+    out.holoStyleC[2] = config.glitterOnMain ? 1 : 0;
+    out.holoStyleC[3] = config.glitterAfterEnabled ? 1 : 0;
+
+    out.debugParams[0] = debugLayerModeToIndex(debugLayer);
+    out.debugParams[1] = repeatX;
+    out.debugParams[2] = repeatY;
+    out.debugParams[3] = config.hasGoldRim ? 1 : 0;
+
+    return out;
+}
+
+export function packHoloUniforms(
+    config: CardHoloConfig,
+    optics: OpticalHoloParams,
+    holoEnabled: boolean,
+    debugLayer: HoloDebugLayerMode = 'composite',
+): PackedCardHoloUniforms {
+    return packHoloUniformsInto(config, optics, holoEnabled, debugLayer, createEmptyPackedHoloUniforms());
 }

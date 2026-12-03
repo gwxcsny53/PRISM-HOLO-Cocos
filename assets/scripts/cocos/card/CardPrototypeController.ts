@@ -9,22 +9,26 @@ import {
     ImageAsset,
     Label,
     Layers,
+    Mat4,
     Material,
     Mesh,
     MeshRenderer,
     Node,
     Texture2D,
     UITransform,
+    Vec2,
     Vec3,
     Widget,
     director,
+    game,
+    geometry,
     resources,
     utils,
 } from 'cc';
 import {
     type CardDefinition,
     type CardFoilVariant,
-    MOCHI_CARD,
+    ORBIT_CARD,
     REPRESENTATIVE_CARDS,
     getCardById,
 } from '../../core/card/CardData';
@@ -33,13 +37,32 @@ import {
     type HoloDebugLayerMode,
     cssTiltToCocosEuler,
 } from '../../core/card/CardHoloData';
+import {
+    CardInteractionController,
+    type CardPointerEventInput,
+    type StableCardHoverLayout,
+    isLocalCardPointHit,
+} from '../../core/card/CardInteractionController';
+import {
+    type CardMotionFrame,
+    CardMotionController,
+    type CardViewportMetrics,
+} from '../../core/card/CardMotionController';
+import { CardPrintBuilder } from './CardPrintBuilder';
 import { CardView } from './CardView';
 
 const { ccclass } = _decorator;
 
 export type CardInspectView = 'front' | 'back' | 'side';
+export type CardPrototypeMode = 'formal' | 'material-debug';
+
+interface UiTargetRef {
+    node: Node;
+    ui: UITransform;
+}
 
 interface CardDebugHook {
+    // S2.3.2 compatibility
     setView: (view: CardInspectView) => void;
     setEuler: (rx: number, ry: number, rz: number) => void;
     selectCard: (cardId: string) => void;
@@ -50,45 +73,35 @@ interface CardDebugHook {
     setLayerMode: (mode: HoloDebugLayerMode) => void;
     setAutoSweep: (running: boolean, paused?: boolean) => void;
     setFiveCardStress: (enabled: boolean) => void;
-    getStats: () => {
-        cardId: string;
-        cardName: string;
-        rarity: string;
-        variant: CardFoilVariant;
-        serial: string;
-        view: CardInspectView;
-        eulerDeg: [number, number, number];
-        holoEnabled: boolean;
-        poseLinked: boolean;
-        layerMode: HoloDebugLayerMode;
-        autoSweep: boolean;
-        sweepPaused: boolean;
-        optRxDeg: number;
-        optRyDeg: number;
-        px: number;
-        py: number;
-        hyp: number;
-        meshCount: number;
-        materialCount: number;
-        ownedTextureCount: number;
-        sharedTextureCount: number;
-        estimatedBytes: number;
-        stressCardCount: number;
-        drawCalls: number;
-        fps: number;
-        avgFrameMs: number;
-        p50FrameMs: number;
-        p95FrameMs: number;
-        cpuUpdateMs: number;
-        dims: { width: number; height: number; thickness: number; cornerRadius: number };
-        charPopZ: number;
-    };
+    // S2.3.3 extensions
+    setInteractionMode: (mode: CardPrototypeMode) => void;
+    setReducedMotion: (enabled: boolean) => void;
+    setTimeScale: (scale: number) => void;
+    advanceTime: (dtSec: number) => void;
+    resetCard: () => void;
+    triggerReveal: () => boolean;
+    getMotionState: () => Record<string, unknown>;
+    getCardScreenBounds: () => {
+        left: number;
+        right: number;
+        top: number;
+        bottom: number;
+        width: number;
+        height: number;
+        centerX: number;
+        centerY: number;
+        fanWidth: number;
+        fanHeight: number;
+        fanCenterX: number;
+        fanCenterY: number;
+    } | null;
+    getStats: () => Record<string, unknown>;
 }
 
 /**
- * Standalone scene entry controller for `CardPrototype.scene`.
- * Supports switching across 6 representative cards x 3 foil variants, holo layer debugging,
- * optical tilt / pose-linked inspection, Auto Sweep, and optional 5-card stress profiling.
+ * Scene controller for `CardPrototype.scene`:
+ * Defaults to **Formal Interactive Mode** (`Orbit` Holo Rare, unrevealed, real mouse/touch/keyboard interaction)
+ * while preserving full S2.3.2 Material Debug controls behind the `Debug: OFF/ON` toggle.
  */
 @ccclass('CardPrototypeController')
 export class CardPrototypeController extends Component {
@@ -96,9 +109,13 @@ export class CardPrototypeController extends Component {
     private cardRoot: Node | null = null;
     private cardView: CardView | null = null;
     private stressCardViews: CardView[] = [];
+    private groundShadowNode: Node | null = null;
 
     private baseEffectAsset: EffectAsset | null = null;
     private holoEffectAsset: EffectAsset | null = null;
+    private charEffectAsset: EffectAsset | null = null;
+    private backEffectAsset: EffectAsset | null = null;
+    private auraEffectAsset: EffectAsset | null = null;
     private readonly charTexCache = new Map<string, Texture2D>();
 
     private backdropMesh: Mesh | null = null;
@@ -109,8 +126,22 @@ export class CardPrototypeController extends Component {
     private shadowMat: Material | null = null;
     private shadowTex: Texture2D | null = null;
 
-    private activeCard: CardDefinition = MOCHI_CARD;
+    // Default Orbit (`saturn`, Holo Rare) unrevealed for formal S2.3.3 testing
+    private activeCard: CardDefinition = ORBIT_CARD;
     private activeVariant: CardFoilVariant = 'none';
+    private mode: CardPrototypeMode = 'formal';
+    private reducedMotion = false;
+    private timeScale = 1;
+
+    private readonly motion = new CardMotionController(ORBIT_CARD);
+    private readonly interaction = new CardInteractionController();
+    private lastFrame: CardMotionFrame | null = null;
+    private onRevealCount = 0;
+    private onRevealSettledCount = 0;
+    private cardHasFocus = true;
+    private uiFocused = false;
+
+    // Material Debug Mode states (isolated from formal mode)
     private holoEnabled = true;
     private poseLinked = false;
     private autoSweep = false;
@@ -121,12 +152,19 @@ export class CardPrototypeController extends Component {
     private layerMode: HoloDebugLayerMode = 'composite';
     private currentView: CardInspectView = 'front';
     private currentEuler: [number, number, number] = [0, 0, 0];
-    private cardLoadToken = 0;
-    private debugDockVisible = true;
 
+    private cardLoadToken = 0;
+    private stressToken = 0;
+    private isDestroyed = false;
+
+    // UI nodes & labels
     private titleLabel: Label | null = null;
     private subtitleLabel: Label | null = null;
-    private holoDockNode: Node | null = null;
+    private formalDockNode: Node | null = null;
+    private debugDockNode: Node | null = null;
+    private debugTopBarNode: Node | null = null;
+    private modeToggleLabel: Label | null = null;
+    private reducedBtnLabel: Label | null = null;
     private viewButtons: Map<CardInspectView, Graphics> = new Map();
     private cardButtons: Map<string, Graphics> = new Map();
     private variantButtons: Map<CardFoilVariant, Graphics> = new Map();
@@ -135,8 +173,9 @@ export class CardPrototypeController extends Component {
     private sweepBtnLabel: Label | null = null;
     private pauseBtnLabel: Label | null = null;
     private layerBtnLabel: Label | null = null;
-    private dockToggleLabel: Label | null = null;
+    private readonly interactiveUiTargets: UiTargetRef[] = [];
 
+    // Telemetry
     private measuredFps = 60;
     private measuredFrameMs = 16.7;
     private cpuUpdateMs = 0;
@@ -144,7 +183,57 @@ export class CardPrototypeController extends Component {
     private fpsAccumSec = 0;
     private readonly frameSamplesMs: number[] = [];
 
+    // Scratch math objects (zero per-frame allocations)
+    private readonly tmpRay = new geometry.Ray();
+    private readonly tmpInvWorld = new Mat4();
+    private readonly tmpLocalO = new Vec3();
+    private readonly tmpLocalD = new Vec3();
+    private readonly tmpVec2 = new Vec2();
+    private readonly tmpCornerLocal = new Vec3();
+    private readonly tmpCornerWorld = new Vec3();
+    private readonly tmpCornerScreen = new Vec3();
+    private readonly tmpViewport: CardViewportMetrics = {
+        viewportWidthCss: 1280,
+        viewportHeightCss: 720,
+        referenceCardWidthCss: 245,
+        cardWorldWidth: 1.1592,
+        cameraDistanceZ: 4.1,
+        zoomSafeScaleMultiplier: 1,
+    };
+    private readonly tmpHoverLayout: StableCardHoverLayout = {
+        viewportLeftCss: 0,
+        viewportTopCss: 0,
+        viewportWidthCss: 1280,
+        viewportHeightCss: 720,
+        referenceCardWidthCss: 245,
+        fanCenterClientX: 640,
+        fanCenterClientY: 360,
+        fanWidthCss: 245,
+        fanHeightCss: 343,
+        fanRzDeg: 0,
+        zoomCenterClientX: 640,
+        zoomCenterClientY: 331,
+        zoomWidthCss: 338,
+        zoomHeightCss: 473,
+    };
+
+    private webEventsBound = false;
+
     start(): void {
+        if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+            this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        }
+        this.motion.setCallbacks({
+            onCardRevealed: () => {
+                this.onRevealCount++;
+                this.refreshUi();
+            },
+            onRevealAnimationSettled: () => {
+                this.onRevealSettledCount++;
+                this.refreshUi();
+            },
+        });
+
         const scene = this.node.scene;
         const camNode = scene?.getChildByName('MainCamera') ?? scene?.getChildByName('Main Camera') ?? null;
         this.mainCamera = camNode?.getComponent(Camera) ?? null;
@@ -160,31 +249,63 @@ export class CardPrototypeController extends Component {
         this.cardRoot = scene?.getChildByName('CardRoot') ?? scene ?? this.node;
         this.buildStageBackdrop(stageNode);
         this.buildUi();
+        this.bindWebInputs();
         this.loadInitialAssets();
         this.registerDebugHook();
     }
 
     onDestroy(): void {
+        if (this.isDestroyed) return;
+        this.isDestroyed = true;
+        this.cardLoadToken++;
+        this.stressToken++;
+        this.unbindWebInputs();
+        this.interaction.reset(this.motion);
+        this.motion.cancelAutoFlip();
         this.clearStressCards();
         this.cardView?.destroy();
+        this.cardView = null;
+
         this.backdropMesh?.destroy();
         this.backdropMat?.destroy();
         this.backdropTex?.destroy();
         this.shadowMesh?.destroy();
         this.shadowMat?.destroy();
         this.shadowTex?.destroy();
+
+        CardPrintBuilder.releaseSharedTextures();
+
+        const g = globalThis as unknown as { __PRISM_CARD_DEBUG__?: CardDebugHook };
+        if (g.__PRISM_CARD_DEBUG__) {
+            delete g.__PRISM_CARD_DEBUG__;
+        }
+    }
+
+    onDisable(): void {
+        this.interaction.reset(this.motion);
     }
 
     update(dt: number): void {
+        if (this.isDestroyed) return;
         const t0 = performance.now();
-        if (this.cardView && this.autoSweep && !this.sweepPaused) {
-            this.sweepClockSec += dt;
-            // Smooth cycle covering horizontal, vertical, and diagonal combinations
-            const ph = this.sweepClockSec * 1.4;
-            this.optRyDeg = Math.round(Math.sin(ph) * 22 * 10) / 10;
-            this.optRxDeg = Math.round(Math.sin(ph * 0.7 + 0.6) * 20 * 10) / 10;
-            this.syncOpticsAndPose();
+
+        if (this.cardView) {
+            if (this.mode === 'formal') {
+                this.updateMetrics(this.tmpViewport, this.tmpHoverLayout);
+                const scaledDt = Math.max(0, dt) * this.timeScale;
+                const frame = this.motion.step(scaledDt, this.tmpViewport);
+                this.lastFrame = frame;
+                this.cardView.applyMotionFrame(frame);
+                this.updateGroundShadow(frame);
+            } else if (this.autoSweep && !this.sweepPaused) {
+                this.sweepClockSec += dt;
+                const ph = this.sweepClockSec * 1.4;
+                this.optRyDeg = Math.round(Math.sin(ph) * 22 * 10) / 10;
+                this.optRxDeg = Math.round(Math.sin(ph * 0.7 + 0.6) * 20 * 10) / 10;
+                this.syncMaterialDebugPose();
+            }
         }
+
         this.cpuUpdateMs = performance.now() - t0;
 
         const dtMs = dt * 1000;
@@ -203,40 +324,83 @@ export class CardPrototypeController extends Component {
         }
     }
 
+    private updateGroundShadow(frame: CardMotionFrame): void {
+        if (!this.groundShadowNode) return;
+        this.groundShadowNode.setPosition(frame.worldPosition[0], -0.94 + frame.worldPosition[1] * 0.15, 0);
+        const s = Math.max(0.65, 1.0 - frame.worldPosition[1] * 0.22) * frame.worldScale;
+        this.groundShadowNode.setScale(s, 1, s);
+    }
+
     private loadInitialAssets(): void {
         let baseEff: EffectAsset | null = null;
         let holoEff: EffectAsset | null = null;
+        let charEff: EffectAsset | null = null;
+        let backEff: EffectAsset | null = null;
+        let auraEff: EffectAsset | null = null;
         let initCharTex: Texture2D | null = null;
+        let doneCount = 0;
+        const loadToken = ++this.cardLoadToken;
 
         const tryAssemble = () => {
-            if (!baseEff || !holoEff || !initCharTex || this.cardView) return;
+            if (this.isDestroyed || loadToken !== this.cardLoadToken || this.cardView) return;
+            if (!baseEff || !initCharTex || doneCount < 6) return;
+
             this.baseEffectAsset = baseEff;
             this.holoEffectAsset = holoEff;
+            this.charEffectAsset = charEff;
+            this.backEffectAsset = backEff;
+            this.auraEffectAsset = auraEff;
+
             this.cardView = new CardView(this.cardRoot ?? this.node, this.activeCard, {
                 baseEffect: baseEff,
                 holoEffect: holoEff,
+                charEffect: charEff,
+                backEffect: backEff,
+                auraEffect: auraEff,
                 characterBodyTexture: initCharTex,
             });
-            this.setInspectView('front');
-            this.syncOpticsAndPose();
-            this.refreshUi();
+            this.resetInteractiveCard();
+        };
+
+        const markOne = () => {
+            doneCount++;
+            tryAssemble();
         };
 
         resources.load('effects/card-base', EffectAsset, (err, asset) => {
+            if (this.isDestroyed) return;
             if (err) { console.error('Failed to load effects/card-base:', err); return; }
             baseEff = asset;
-            tryAssemble();
+            markOne();
         });
-
         resources.load('effects/card-holo', EffectAsset, (err, asset) => {
-            if (err) { console.error('Failed to load effects/card-holo:', err); return; }
-            holoEff = asset;
-            tryAssemble();
+            if (this.isDestroyed) return;
+            if (err) console.error('Failed to load effects/card-holo:', err);
+            else holoEff = asset;
+            markOne();
         });
-
-        this.loadCharacterTexture(MOCHI_CARD.character.resourcePath, (tex) => {
+        resources.load('effects/card-character', EffectAsset, (err, asset) => {
+            if (this.isDestroyed) return;
+            if (err) console.error('Failed to load effects/card-character:', err);
+            else charEff = asset;
+            markOne();
+        });
+        resources.load('effects/card-back', EffectAsset, (err, asset) => {
+            if (this.isDestroyed) return;
+            if (err) console.error('Failed to load effects/card-back:', err);
+            else backEff = asset;
+            markOne();
+        });
+        resources.load('effects/card-aura', EffectAsset, (err, asset) => {
+            if (this.isDestroyed) return;
+            if (err) console.error('Failed to load effects/card-aura:', err);
+            else auraEff = asset;
+            markOne();
+        });
+        this.loadCharacterTexture(this.activeCard.character.resourcePath, (tex) => {
+            if (this.isDestroyed) return;
             initCharTex = tex;
-            tryAssemble();
+            markOne();
         });
     }
 
@@ -247,6 +411,7 @@ export class CardPrototypeController extends Component {
             return;
         }
         resources.load(resourcePath, Texture2D, (err, asset) => {
+            if (this.isDestroyed) return;
             if (err) {
                 console.error(`Failed to load texture ${resourcePath}:`, err);
                 return;
@@ -256,15 +421,44 @@ export class CardPrototypeController extends Component {
         });
     }
 
+    private resetInteractiveCard(): void {
+        this.interaction.reset(this.motion);
+        this.onRevealCount = 0;
+        this.onRevealSettledCount = 0;
+        this.motion.resetForCard(this.activeCard, {
+            variant: this.activeVariant,
+            reducedMotion: this.reducedMotion,
+            slotIndex: 0,
+            cardIdx: 0,
+            settled: true,
+        });
+        if (this.cardView && this.mode === 'formal') {
+            this.updateMetrics(this.tmpViewport, this.tmpHoverLayout);
+            const frame = this.motion.step(0, this.tmpViewport);
+            this.lastFrame = frame;
+            this.cardView.applyMotionFrame(frame);
+            this.updateGroundShadow(frame);
+        }
+        this.refreshUi();
+    }
+
     private selectCard(cardId: string): void {
         const card = getCardById(cardId);
         this.activeCard = card;
         const reqToken = ++this.cardLoadToken;
+        this.interaction.reset(this.motion);
+        this.motion.cancelAutoFlip();
+
         this.loadCharacterTexture(card.character.resourcePath, (tex) => {
-            // Stale async request guard (`HOLO-10` rule 12)
-            if (reqToken !== this.cardLoadToken) return;
+            if (this.isDestroyed || reqToken !== this.cardLoadToken) return;
             this.cardView?.setCard(card, tex);
-            this.refreshUi();
+            if (this.mode === 'formal') {
+                this.resetInteractiveCard();
+            } else {
+                this.cardView?.setMaterialDebugPresentation();
+                this.syncMaterialDebugPose();
+                this.refreshUi();
+            }
         });
         this.refreshUi();
     }
@@ -272,49 +466,90 @@ export class CardPrototypeController extends Component {
     private setVariant(variant: CardFoilVariant): void {
         this.activeVariant = variant;
         this.cardView?.setFoilVariant(variant);
+        if (this.mode === 'formal') {
+            this.resetInteractiveCard();
+        } else {
+            this.refreshUi();
+        }
+    }
+
+    private setInteractionMode(nextMode: CardPrototypeMode): void {
+        if (this.mode === nextMode) return;
+        this.mode = nextMode;
+        this.interaction.reset(this.motion);
+        this.autoSweep = false;
+        this.sweepPaused = false;
+
+        if (nextMode === 'material-debug') {
+            this.motion.setPaused(true);
+            this.cardView?.setMaterialDebugPresentation();
+            this.setInspectView('front');
+        } else {
+            this.motion.setPaused(false);
+            this.clearStressCards();
+            this.cardView?.setHoloEnabled(true);
+            this.cardView?.setDebugLayerMode('composite');
+            this.holoEnabled = true;
+            this.layerMode = 'composite';
+            this.resetInteractiveCard();
+        }
+        this.refreshUi();
+    }
+
+    private enterMaterialDebug(): void {
+        if (this.mode !== 'material-debug') {
+            this.setInteractionMode('material-debug');
+        }
+    }
+
+    private setReducedMotion(enabled: boolean): void {
+        this.reducedMotion = enabled;
+        this.motion.setReducedMotion(enabled);
         this.refreshUi();
     }
 
     private setHoloEnabled(enabled: boolean): void {
+        this.enterMaterialDebug();
         this.holoEnabled = enabled;
         this.cardView?.setHoloEnabled(enabled);
         this.refreshUi();
     }
 
     private setLayerMode(mode: HoloDebugLayerMode): void {
+        this.enterMaterialDebug();
         this.layerMode = mode;
         this.cardView?.setDebugLayerMode(mode);
         this.refreshUi();
     }
 
     private setOpticalTilt(rxDeg: number, ryDeg: number): void {
+        this.enterMaterialDebug();
         this.optRxDeg = Math.max(-24, Math.min(24, rxDeg));
         this.optRyDeg = Math.max(-24, Math.min(24, ryDeg));
-        this.syncOpticsAndPose();
+        this.syncMaterialDebugPose();
         this.refreshUi();
     }
 
     private setInspectView(view: CardInspectView): void {
+        this.enterMaterialDebug();
         this.currentView = view;
-        if (view === 'front') {
-            this.currentEuler = [0, 0, 0];
-        } else if (view === 'back') {
-            this.currentEuler = [0, 180, 0];
-        } else {
-            this.currentEuler = [0, 78, 0];
-        }
-        this.syncOpticsAndPose();
+        if (view === 'front') this.currentEuler = [0, 0, 0];
+        else if (view === 'back') this.currentEuler = [0, 180, 0];
+        else this.currentEuler = [0, 78, 0];
+        this.syncMaterialDebugPose();
         this.refreshUi();
     }
 
     private applyEuler(rx: number, ry: number, rz: number): void {
+        this.enterMaterialDebug();
         this.currentEuler = [rx, ry, rz];
         this.cardView?.setEulerAngles(rx, ry, rz);
         this.refreshUi();
     }
 
-    private syncOpticsAndPose(): void {
-        if (!this.cardView) return;
+    private syncMaterialDebugPose(): void {
+        if (!this.cardView || this.mode !== 'material-debug') return;
+        this.cardView.setMaterialDebugPresentation();
         this.cardView.setOpticalTilt(this.optRxDeg, this.optRyDeg);
         if (this.poseLinked && this.currentView === 'front') {
             const e = cssTiltToCocosEuler(this.optRxDeg, this.optRyDeg, 0);
@@ -326,8 +561,9 @@ export class CardPrototypeController extends Component {
     }
 
     private setFiveCardStress(enabled: boolean): void {
+        const myToken = ++this.stressToken;
         this.clearStressCards();
-        if (!enabled || !this.baseEffectAsset || !this.holoEffectAsset || !this.cardRoot) {
+        if (!enabled || !this.baseEffectAsset || !this.holoEffectAsset || !this.cardRoot || this.isDestroyed) {
             return;
         }
         const slots: Array<{ cardId: string; variant: CardFoilVariant; x: number; y: number }> = [
@@ -338,30 +574,355 @@ export class CardPrototypeController extends Component {
         ];
         const fallbackTex = this.charTexCache.get(this.activeCard.character.resourcePath);
         if (!fallbackTex) return;
+
         for (const s of slots) {
             const def = getCardById(s.cardId);
             const cv = new CardView(this.cardRoot, def, {
                 baseEffect: this.baseEffectAsset,
                 holoEffect: this.holoEffectAsset,
+                charEffect: this.charEffectAsset,
+                backEffect: this.backEffectAsset,
+                auraEffect: this.auraEffectAsset,
                 characterBodyTexture: fallbackTex,
             });
             cv.setFoilVariant(s.variant);
+            cv.setMaterialDebugPresentation();
             cv.setOpticalTilt(this.optRxDeg, this.optRyDeg);
             cv.root.setPosition(s.x, s.y, -0.35);
             cv.root.setScale(0.55, 0.55, 0.55);
             this.loadCharacterTexture(def.character.resourcePath, (t) => {
-                if (cv.root.isValid) cv.setCard(def, t);
+                if (this.isDestroyed || myToken !== this.stressToken || !cv.root.isValid) return;
+                cv.setCard(def, t);
             });
             this.stressCardViews.push(cv);
         }
     }
 
     private clearStressCards(): void {
+        this.stressToken++;
         for (const cv of this.stressCardViews) {
             cv.destroy();
         }
         this.stressCardViews.length = 0;
     }
+
+    /* ---------- Coordinate Mapping & Strict 3D Hit Test ---------- */
+
+    private updateMetrics(vpOut: CardViewportMetrics, hoverOut: StableCardHoverLayout): {
+        rectLeft: number;
+        rectTop: number;
+        rectWidth: number;
+        rectHeight: number;
+    } {
+        const rect = game.canvas?.getBoundingClientRect();
+        const rectLeft = rect?.left ?? 0;
+        const rectTop = rect?.top ?? 0;
+        const rectWidth = Math.max(1, rect?.width ?? 1280);
+        const rectHeight = Math.max(1, rect?.height ?? 720);
+
+        const camZ = this.mainCamera?.node.position.z ?? 4.1;
+        const fovRad = ((this.mainCamera?.fov ?? 45) * Math.PI) / 180;
+        const visibleWorldH = 2 * camZ * Math.tan(fovRad * 0.5);
+        const pxToWorld = visibleWorldH / rectHeight;
+        const cardWWorld = this.cardView?.dims.width ?? 1.1592;
+        const baseCardWCss = cardWWorld / pxToWorld;
+
+        // Check viewport safe-area zoom clamp (`CARD-INT-10`, preserves exact core formula & avoids edge clipping)
+        const rawZoomScale = Math.min(1.32, (rectWidth * 0.78) / Math.max(1, baseCardWCss));
+        const perspZoom = 1400 / (1400 - 260);
+        const rawProjW = baseCardWCss * rawZoomScale * perspZoom;
+        const rawProjH = rawProjW * 1.4;
+        const safeW = rectWidth * 0.88;
+        const safeH = rectHeight * 0.76;
+        const zoomSafeMul = Math.min(1, safeW / Math.max(1, rawProjW), safeH / Math.max(1, rawProjH));
+
+        vpOut.viewportWidthCss = rectWidth;
+        vpOut.viewportHeightCss = rectHeight;
+        vpOut.referenceCardWidthCss = baseCardWCss;
+        vpOut.cardWorldWidth = cardWWorld;
+        vpOut.cameraDistanceZ = camZ;
+        vpOut.zoomSafeScaleMultiplier = zoomSafeMul;
+
+        // Baseline fan center on screen via live camera projection (`fan = 0,0,0`)
+        let fanCenterClientX = rectLeft + rectWidth * 0.5;
+        let fanCenterClientY = rectTop + rectHeight * 0.5;
+        let zoomCenterClientX = rectLeft + rectWidth * 0.5;
+        let zoomCenterClientY = rectTop + rectHeight * 0.46;
+        if (this.mainCamera) {
+            const camW = this.mainCamera.camera?.width || rectWidth;
+            const camH = this.mainCamera.camera?.height || rectHeight;
+            this.tmpCornerLocal.set(0, 0, 0);
+            this.mainCamera.worldToScreen(this.tmpCornerLocal, this.tmpCornerScreen);
+            fanCenterClientX = rectLeft + (this.tmpCornerScreen.x / camW) * rectWidth;
+            fanCenterClientY = rectTop + (1 - this.tmpCornerScreen.y / camH) * rectHeight;
+
+            const zoomYWorld = (rectHeight * 0.04) * (cardWWorld / Math.max(1, baseCardWCss));
+            const zoomZWorld = camZ * (260 / 1400);
+            this.tmpCornerLocal.set(0, zoomYWorld, zoomZWorld);
+            this.mainCamera.worldToScreen(this.tmpCornerLocal, this.tmpCornerScreen);
+            zoomCenterClientX = rectLeft + (this.tmpCornerScreen.x / camW) * rectWidth;
+            zoomCenterClientY = rectTop + (1 - this.tmpCornerScreen.y / camH) * rectHeight;
+        }
+
+        const fanPersp = 1400 / Math.max(120, 1400 - this.motion.fan.z);
+        const fanW = baseCardWCss * this.motion.fan.s * fanPersp;
+        const zoomW = rawProjW * zoomSafeMul;
+
+        hoverOut.viewportLeftCss = rectLeft;
+        hoverOut.viewportTopCss = rectTop;
+        hoverOut.viewportWidthCss = rectWidth;
+        hoverOut.viewportHeightCss = rectHeight;
+        hoverOut.referenceCardWidthCss = baseCardWCss;
+        hoverOut.fanCenterClientX = fanCenterClientX + this.motion.fan.x * fanPersp;
+        hoverOut.fanCenterClientY = fanCenterClientY + this.motion.fan.y * fanPersp;
+        hoverOut.fanWidthCss = fanW;
+        hoverOut.fanHeightCss = fanW * 1.4;
+        hoverOut.fanRzDeg = this.motion.fan.rz;
+        hoverOut.zoomCenterClientX = zoomCenterClientX;
+        hoverOut.zoomCenterClientY = zoomCenterClientY;
+        hoverOut.zoomWidthCss = zoomW;
+        hoverOut.zoomHeightCss = zoomW * 1.4;
+
+        return { rectLeft, rectTop, rectWidth, rectHeight };
+    }
+
+    /**
+     * Exact 3D ray-plane strict rounded-rectangle hit test against the card's own front/back XY plane
+     * (`pad = 0`, excludes back suspense aura & extruded character Z overhang).
+     */
+    private hitTestCardStrict3D(clientX: number, clientY: number): boolean {
+        if (!this.cardView || !this.mainCamera) return false;
+        const rect = game.canvas?.getBoundingClientRect();
+        if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+
+        const u = (clientX - rect.left) / rect.width;
+        const vTopDown = (clientY - rect.top) / rect.height;
+        if (u < 0 || u > 1 || vTopDown < 0 || vTopDown > 1) return false;
+
+        const camW = this.mainCamera.camera?.width || rect.width;
+        const camH = this.mainCamera.camera?.height || rect.height;
+        this.mainCamera.screenPointToRay(u * camW, (1 - vTopDown) * camH, this.tmpRay);
+
+        Mat4.invert(this.tmpInvWorld, this.cardView.root.worldMatrix);
+        Vec3.transformMat4(this.tmpLocalO, this.tmpRay.o, this.tmpInvWorld);
+        Vec3.transformMat4Normal(this.tmpLocalD, this.tmpRay.d, this.tmpInvWorld);
+
+        if (Math.abs(this.tmpLocalD.z) < 1e-6) return false;
+        const t = (0 - this.tmpLocalO.z) / this.tmpLocalD.z;
+        if (t <= 0) return false;
+
+        const hx = this.tmpLocalO.x + this.tmpLocalD.x * t;
+        const hy = this.tmpLocalO.y + this.tmpLocalD.y * t;
+        return isLocalCardPointHit(hx, hy, this.cardView.dims);
+    }
+
+    private isClientPointOverUi(clientX: number, clientY: number): boolean {
+        const rect = game.canvas?.getBoundingClientRect();
+        if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+        const uiTrans = this.node.getComponent(UITransform);
+        const uiW = uiTrans?.width || 1280;
+        const uiH = uiTrans?.height || 720;
+        const uiX = ((clientX - rect.left) / rect.width) * uiW;
+        const uiY = (1 - (clientY - rect.top) / rect.height) * uiH;
+        this.tmpVec2.set(uiX, uiY);
+
+        for (let i = 0; i < this.interactiveUiTargets.length; i++) {
+            const t = this.interactiveUiTargets[i];
+            if (!t.node.activeInHierarchy) continue;
+            if (t.ui.getBoundingBoxToWorld().contains(this.tmpVec2)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private getCardScreenBounds(): {
+        left: number;
+        right: number;
+        top: number;
+        bottom: number;
+        width: number;
+        height: number;
+        centerX: number;
+        centerY: number;
+        fanWidth: number;
+        fanHeight: number;
+        fanCenterX: number;
+        fanCenterY: number;
+    } | null {
+        if (!this.cardView || !this.mainCamera) return null;
+        const rect = this.updateMetrics(this.tmpViewport, this.tmpHoverLayout);
+        const camW = this.mainCamera.camera?.width || rect.rectWidth;
+        const camH = this.mainCamera.camera?.height || rect.rectHeight;
+        const hw = this.cardView.dims.width * 0.5;
+        const hh = this.cardView.dims.height * 0.5;
+        const wm = this.cardView.root.worldMatrix;
+
+        let minX = Number.POSITIVE_INFINITY;
+        let maxX = Number.NEGATIVE_INFINITY;
+        let minY = Number.POSITIVE_INFINITY;
+        let maxY = Number.NEGATIVE_INFINITY;
+
+        const corners: ReadonlyArray<[number, number]> = [
+            [-hw, -hh],
+            [+hw, -hh],
+            [+hw, +hh],
+            [-hw, +hh],
+        ];
+        for (const c of corners) {
+            this.tmpCornerLocal.set(c[0], c[1], 0);
+            Vec3.transformMat4(this.tmpCornerWorld, this.tmpCornerLocal, wm);
+            this.mainCamera.worldToScreen(this.tmpCornerWorld, this.tmpCornerScreen);
+            const cx = rect.rectLeft + (this.tmpCornerScreen.x / camW) * rect.rectWidth;
+            const cy = rect.rectTop + (1 - this.tmpCornerScreen.y / camH) * rect.rectHeight;
+            if (cx < minX) minX = cx;
+            if (cx > maxX) maxX = cx;
+            if (cy < minY) minY = cy;
+            if (cy > maxY) maxY = cy;
+        }
+        return {
+            left: minX,
+            right: maxX,
+            top: minY,
+            bottom: maxY,
+            width: maxX - minX,
+            height: maxY - minY,
+            centerX: (minX + maxX) * 0.5,
+            centerY: (minY + maxY) * 0.5,
+            fanWidth: this.tmpHoverLayout.fanWidthCss,
+            fanHeight: this.tmpHoverLayout.fanHeightCss,
+            fanCenterX: this.tmpHoverLayout.fanCenterClientX,
+            fanCenterY: this.tmpHoverLayout.fanCenterClientY,
+        };
+    }
+
+    /* ---------- Unified Web Pointer & Keyboard Wiring ---------- */
+
+    private readonly handlePointerDown = (e: PointerEvent): void => {
+        if (this.isDestroyed) return;
+        this.updateMetrics(this.tmpViewport, this.tmpHoverLayout);
+        const overUi = this.isClientPointOverUi(e.clientX, e.clientY);
+        this.uiFocused = overUi;
+        if (!overUi) {
+            this.cardHasFocus = true;
+            this.motion.setKeyboardFocus(false);
+        }
+        const evInput = this.buildPointerInput(e, overUi);
+        const res = this.interaction.onPointerDown(evInput, this.motion, this.tmpHoverLayout, this.mode === 'formal');
+        if (res.captured && game.canvas?.setPointerCapture) {
+            try { game.canvas.setPointerCapture(e.pointerId); } catch {}
+        }
+    };
+
+    private readonly handlePointerMove = (e: PointerEvent): void => {
+        if (this.isDestroyed) return;
+        this.updateMetrics(this.tmpViewport, this.tmpHoverLayout);
+        const overUi = this.isClientPointOverUi(e.clientX, e.clientY);
+        if (!overUi && e.pointerType === 'mouse') {
+            this.motion.setKeyboardFocus(false);
+        }
+        const evInput = this.buildPointerInput(e, overUi);
+        this.interaction.onPointerMove(evInput, this.motion, this.tmpHoverLayout, this.mode === 'formal');
+    };
+
+    private readonly handlePointerUp = (e: PointerEvent): void => {
+        if (this.isDestroyed) return;
+        this.updateMetrics(this.tmpViewport, this.tmpHoverLayout);
+        const overUi = this.isClientPointOverUi(e.clientX, e.clientY);
+        const evInput = this.buildPointerInput(e, overUi);
+        this.interaction.onPointerUp(evInput, this.motion, this.tmpHoverLayout, this.mode === 'formal');
+        if (game.canvas?.releasePointerCapture) {
+            try { game.canvas.releasePointerCapture(e.pointerId); } catch {}
+        }
+        this.refreshUi();
+    };
+
+    private readonly handlePointerCancel = (e: PointerEvent): void => {
+        if (this.isDestroyed) return;
+        this.interaction.onPointerCancelOrLostCapture(e.pointerId, this.motion);
+    };
+
+    private readonly handlePointerLeave = (e: PointerEvent): void => {
+        if (this.isDestroyed) return;
+        this.interaction.onPointerLeave(e.pointerId, this.motion);
+    };
+
+    private readonly handleWindowBlur = (): void => {
+        if (this.isDestroyed) return;
+        this.interaction.onWindowBlur(this.motion);
+    };
+
+    private readonly handleWindowResize = (): void => {
+        if (this.isDestroyed) return;
+        this.interaction.reset(this.motion);
+        this.updateMetrics(this.tmpViewport, this.tmpHoverLayout);
+    };
+
+    private readonly handleKeyDown = (e: KeyboardEvent): void => {
+        if (this.isDestroyed || this.mode !== 'formal') return;
+        if (e.key === 'Tab') {
+            this.uiFocused = false;
+            this.cardHasFocus = true;
+            this.motion.setKeyboardFocus(true);
+            return;
+        }
+        const outcome = this.interaction.onKeyDown(
+            e.key,
+            e.repeat,
+            this.cardHasFocus,
+            this.uiFocused,
+            this.motion,
+            true,
+        );
+        if (outcome !== 'none') {
+            if (e.key === ' ') e.preventDefault();
+            this.refreshUi();
+        }
+    };
+
+    private buildPointerInput(e: PointerEvent, overUi: boolean): CardPointerEventInput {
+        return {
+            pointerId: e.pointerId,
+            pointerType: e.pointerType || 'mouse',
+            button: e.button,
+            clientX: e.clientX,
+            clientY: e.clientY,
+            strictHitCard3D: this.hitTestCardStrict3D(e.clientX, e.clientY),
+            overUi,
+        };
+    }
+
+    private bindWebInputs(): void {
+        if (this.webEventsBound || typeof window === 'undefined') return;
+        this.webEventsBound = true;
+        const canvas = game.canvas;
+        canvas?.addEventListener('pointerdown', this.handlePointerDown);
+        canvas?.addEventListener('lostpointercapture', this.handlePointerCancel);
+        canvas?.addEventListener('pointerleave', this.handlePointerLeave);
+        window.addEventListener('pointermove', this.handlePointerMove);
+        window.addEventListener('pointerup', this.handlePointerUp);
+        window.addEventListener('pointercancel', this.handlePointerCancel);
+        window.addEventListener('blur', this.handleWindowBlur);
+        window.addEventListener('resize', this.handleWindowResize);
+        window.addEventListener('keydown', this.handleKeyDown, true);
+    }
+
+    private unbindWebInputs(): void {
+        if (!this.webEventsBound || typeof window === 'undefined') return;
+        this.webEventsBound = false;
+        const canvas = game.canvas;
+        canvas?.removeEventListener('pointerdown', this.handlePointerDown);
+        canvas?.removeEventListener('lostpointercapture', this.handlePointerCancel);
+        canvas?.removeEventListener('pointerleave', this.handlePointerLeave);
+        window.removeEventListener('pointermove', this.handlePointerMove);
+        window.removeEventListener('pointerup', this.handlePointerUp);
+        window.removeEventListener('pointercancel', this.handlePointerCancel);
+        window.removeEventListener('blur', this.handleWindowBlur);
+        window.removeEventListener('resize', this.handleWindowResize);
+        window.removeEventListener('keydown', this.handleKeyDown, true);
+    }
+
+    /* ---------- Stage Visuals & UI Layout ---------- */
 
     private buildStageBackdrop(stageNode: Node): void {
         this.backdropTex = this.createBackdropTexture();
@@ -433,6 +994,7 @@ export class CardPrototypeController extends Component {
         this.shadowMat.setProperty('mainColor', Color.WHITE);
 
         const shadowNode = new Node('CardGroundShadow');
+        this.groundShadowNode = shadowNode;
         shadowNode.parent = stageNode;
         shadowNode.setPosition(0, -0.94, 0);
         const mr = shadowNode.addComponent(MeshRenderer);
@@ -490,6 +1052,7 @@ export class CardPrototypeController extends Component {
     }
 
     private buildUi(): void {
+        this.interactiveUiTargets.length = 0;
         const controls = new Node('CardPrototypeControls');
         controls.layer = Layers.Enum.UI_2D;
         controls.parent = this.node;
@@ -498,7 +1061,10 @@ export class CardPrototypeController extends Component {
         ctrlW.isAlignTop = ctrlW.isAlignBottom = ctrlW.isAlignLeft = ctrlW.isAlignRight = true;
         ctrlW.top = ctrlW.bottom = ctrlW.left = ctrlW.right = 0;
 
-        // Top-left status & live telemetry HUD
+        const canvasW = this.node.getComponent(UITransform)?.width || 1280;
+        const isMobileLayout = canvasW < 780;
+
+        // Top-left status & hint / telemetry HUD
         const topPanel = new Node('TopStatus');
         topPanel.layer = Layers.Enum.UI_2D;
         topPanel.parent = controls;
@@ -508,50 +1074,109 @@ export class CardPrototypeController extends Component {
         topW.isAlignLeft = true;
         topW.top = 12;
         topW.left = 18;
+        if (isMobileLayout) topPanel.setScale(0.76, 0.76, 1);
 
-        this.titleLabel = this.makeText(topPanel, 'Title', 'PRISM · Mochi', 16, 17);
-        this.subtitleLabel = this.makeText(topPanel, 'Subtitle', 'FPS --', -14, 13);
+        this.titleLabel = this.makeText(topPanel, 'Title', 'PRISM · Orbit', 16, 17);
+        this.subtitleLabel = this.makeText(topPanel, 'Subtitle', 'Unrevealed · Click/Tap card to reveal', -14, 13);
 
-        // Top-right view buttons (Front / Back / Side / Reset + Dock toggle)
-        const dock = new Node('CardViewDock');
-        dock.layer = Layers.Enum.UI_2D;
-        dock.parent = controls;
-        dock.addComponent(UITransform).setContentSize(450, 42);
-        const dockW = dock.addComponent(Widget);
-        const canvasW = this.node.getComponent(UITransform)?.width || 1280;
-        if (canvasW >= 780) {
-            dockW.isAlignTop = true;
-            dockW.isAlignRight = true;
-            dockW.top = 12;
-            dockW.right = 18;
-        } else {
-            dockW.isAlignTop = true;
-            dockW.isAlignRight = true;
-            dockW.top = 56;
-            dockW.right = 8;
-            dock.setScale(0.72, 0.72, 1);
+        // Top-right Formal Action Bar (Reset + Reduced Motion + Debug toggle)
+        const topActions = new Node('FormalTopBar');
+        topActions.layer = Layers.Enum.UI_2D;
+        topActions.parent = controls;
+        topActions.addComponent(UITransform).setContentSize(310, 38);
+        const taW = topActions.addComponent(Widget);
+        taW.isAlignTop = true;
+        taW.isAlignRight = true;
+        taW.top = 12;
+        taW.right = 18;
+        if (isMobileLayout) {
+            taW.top = 56;
+            taW.right = 10;
+            topActions.setScale(0.78, 0.78, 1);
         }
+
+        this.makeButton(topActions, 'FormalResetBtn', -104, 0, 96, 32, 'New / Reset', () => {
+            this.uiFocused = true;
+            if (this.mode === 'material-debug') {
+                this.setInteractionMode('formal');
+            } else {
+                this.resetInteractiveCard();
+            }
+        });
+        this.reducedBtnLabel = this.makeButton(topActions, 'ReducedBtn', 0, 0, 96, 32, 'Motion: Full', () => {
+            this.uiFocused = true;
+            this.setReducedMotion(!this.reducedMotion);
+        }).label;
+        this.modeToggleLabel = this.makeButton(topActions, 'ModeToggleBtn', 104, 0, 96, 32, 'Debug: OFF', () => {
+            this.uiFocused = true;
+            this.setInteractionMode(this.mode === 'formal' ? 'material-debug' : 'formal');
+        }).label;
+
+        // Bottom Formal Card + Variant Strip (compact, scales on mobile)
+        const formalDock = new Node('FormalCardDock');
+        this.formalDockNode = formalDock;
+        formalDock.layer = Layers.Enum.UI_2D;
+        formalDock.parent = controls;
+        formalDock.addComponent(UITransform).setContentSize(760, 74);
+        const fdW = formalDock.addComponent(Widget);
+        fdW.isAlignBottom = true;
+        fdW.isAlignHorizontalCenter = true;
+        fdW.bottom = 10;
+        if (isMobileLayout) {
+            const s = Math.max(0.47, (canvasW - 16) / 760);
+            formalDock.setScale(s, s, 1);
+        }
+
+        const cardSpacing = 114;
+        const cardStartX = -((REPRESENTATIVE_CARDS.length - 1) * cardSpacing) * 0.5;
+        REPRESENTATIVE_CARDS.forEach((c, idx) => {
+            const b = this.makeButton(formalDock, `FormalCardBtn_${c.id}`, cardStartX + idx * cardSpacing, 18, 104, 28, c.name, () => {
+                this.uiFocused = true;
+                this.selectCard(c.id);
+            });
+            this.cardButtons.set(`formal_${c.id}`, b.bg);
+        });
+
+        const fVariants: Array<{ v: CardFoilVariant; lbl: string; x: number }> = [
+            { v: 'none', lbl: 'Var: None', x: -120 },
+            { v: 'reverse', lbl: 'Var: Reverse', x: 0 },
+            { v: 'prism', lbl: 'Var: Prism', x: 120 },
+        ];
+        for (const item of fVariants) {
+            const b = this.makeButton(formalDock, `FormalVarBtn_${item.v}`, item.x, -18, 106, 28, item.lbl, () => {
+                this.uiFocused = true;
+                this.setVariant(item.v);
+            });
+            this.variantButtons.set(`formal_${item.v}` as CardFoilVariant, b.bg);
+        }
+
+        // Material Debug Mode Bar (Top View Buttons + Bottom S2.3.2 Dock, hidden by default!)
+        const dbgTop = new Node('CardViewDock');
+        this.debugTopBarNode = dbgTop;
+        dbgTop.layer = Layers.Enum.UI_2D;
+        dbgTop.parent = controls;
+        dbgTop.addComponent(UITransform).setContentSize(360, 38);
+        const dockW = dbgTop.addComponent(Widget);
+        dockW.isAlignTop = true;
+        dockW.isAlignRight = true;
+        dockW.top = isMobileLayout ? 94 : 52;
+        dockW.right = isMobileLayout ? 10 : 18;
+        if (isMobileLayout) dbgTop.setScale(0.75, 0.75, 1);
 
         const btnDefs: Array<{ id: string; label: string; x: number; view?: CardInspectView; onClick: () => void }> = [
-            { id: 'FrontBtn', label: 'Front', x: -176, view: 'front', onClick: () => this.setInspectView('front') },
-            { id: 'BackBtn', label: 'Back', x: -88, view: 'back', onClick: () => this.setInspectView('back') },
-            { id: 'SideBtn', label: 'Side', x: 0, view: 'side', onClick: () => this.setInspectView('side') },
-            { id: 'ResetBtn', label: 'Reset', x: 88, onClick: () => this.setInspectView('front') },
+            { id: 'FrontBtn', label: 'Front', x: -132, view: 'front', onClick: () => this.setInspectView('front') },
+            { id: 'BackBtn', label: 'Back', x: -44, view: 'back', onClick: () => this.setInspectView('back') },
+            { id: 'SideBtn', label: 'Side', x: 44, view: 'side', onClick: () => this.setInspectView('side') },
+            { id: 'ResetViewBtn', label: 'Reset Pose', x: 132, onClick: () => this.setInspectView('front') },
         ];
         for (const def of btnDefs) {
-            const { bg } = this.makeButton(dock, def.id, def.x, 0, 80, 32, def.label, def.onClick);
+            const { bg } = this.makeButton(dbgTop, def.id, def.x, 0, 82, 30, def.label, def.onClick);
             if (def.view) this.viewButtons.set(def.view, bg);
         }
-        const tglBtn = this.makeButton(dock, 'OpticsDockToggleBtn', 176, 0, 84, 32, 'Panel: ON', () => {
-            this.debugDockVisible = !this.debugDockVisible;
-            if (this.holoDockNode) this.holoDockNode.active = this.debugDockVisible;
-            this.refreshUi();
-        });
-        this.dockToggleLabel = tglBtn.label;
+        dbgTop.active = false;
 
-        // Compact bottom-anchored Holo Debug Dock (scaled on mobile so card remains unobstructed)
         const holoDock = new Node('HoloDebugDock');
-        this.holoDockNode = holoDock;
+        this.debugDockNode = holoDock;
         holoDock.layer = Layers.Enum.UI_2D;
         holoDock.parent = controls;
         holoDock.addComponent(UITransform).setContentSize(760, 122);
@@ -559,58 +1184,48 @@ export class CardPrototypeController extends Component {
         hDockW.isAlignBottom = true;
         hDockW.isAlignHorizontalCenter = true;
         hDockW.bottom = 10;
-        if (canvasW < 780) {
+        if (isMobileLayout) {
             const s = Math.max(0.47, (canvasW - 16) / 760);
             holoDock.setScale(s, s, 1);
         }
 
-        // Row 1: 6 Representative Cards
-        const r1Y = 38;
-        const cardSpacing = 114;
-        const cardStartX = -((REPRESENTATIVE_CARDS.length - 1) * cardSpacing) * 0.5;
         REPRESENTATIVE_CARDS.forEach((c, idx) => {
-            const b = this.makeButton(holoDock, `CardBtn_${c.id}`, cardStartX + idx * cardSpacing, r1Y, 104, 30, c.name, () => {
+            const b = this.makeButton(holoDock, `DbgCardBtn_${c.id}`, cardStartX + idx * cardSpacing, 38, 104, 30, c.name, () => {
                 this.selectCard(c.id);
             });
-            this.cardButtons.set(c.id, b.bg);
+            this.cardButtons.set(`dbg_${c.id}`, b.bg);
         });
 
-        // Row 2: 3 Variants + Holo + Pose + Sweep + Pause
-        const r2Y = 0;
-        const variants: Array<{ v: CardFoilVariant; lbl: string; x: number }> = [
+        const dVariants: Array<{ v: CardFoilVariant; lbl: string; x: number }> = [
             { v: 'none', lbl: 'None', x: -306 },
             { v: 'reverse', lbl: 'Reverse', x: -220 },
             { v: 'prism', lbl: 'Prism', x: -134 },
         ];
-        for (const item of variants) {
-            const b = this.makeButton(holoDock, `VarBtn_${item.v}`, item.x, r2Y, 78, 30, item.lbl, () => {
+        for (const item of dVariants) {
+            const b = this.makeButton(holoDock, `DbgVarBtn_${item.v}`, item.x, 0, 78, 30, item.lbl, () => {
                 this.setVariant(item.v);
             });
-            this.variantButtons.set(item.v, b.bg);
+            this.variantButtons.set(`dbg_${item.v}` as CardFoilVariant, b.bg);
         }
 
-        this.holoBtnLabel = this.makeButton(holoDock, 'HoloToggleBtn', -36, r2Y, 96, 30, 'Holo: ON', () => {
+        this.holoBtnLabel = this.makeButton(holoDock, 'HoloToggleBtn', -36, 0, 96, 30, 'Holo: ON', () => {
             this.setHoloEnabled(!this.holoEnabled);
         }).label;
-
-        this.poseBtnLabel = this.makeButton(holoDock, 'PoseToggleBtn', 68, r2Y, 96, 30, 'Pose: Flat', () => {
+        this.poseBtnLabel = this.makeButton(holoDock, 'PoseToggleBtn', 68, 0, 96, 30, 'Pose: Flat', () => {
             this.poseLinked = !this.poseLinked;
-            this.syncOpticsAndPose();
+            this.syncMaterialDebugPose();
             this.refreshUi();
         }).label;
-
-        this.sweepBtnLabel = this.makeButton(holoDock, 'SweepBtn', 176, r2Y, 100, 30, 'Sweep: OFF', () => {
+        this.sweepBtnLabel = this.makeButton(holoDock, 'SweepBtn', 176, 0, 100, 30, 'Sweep: OFF', () => {
             this.autoSweep = !this.autoSweep;
             if (!this.autoSweep) this.sweepPaused = false;
             this.refreshUi();
         }).label;
-
-        this.pauseBtnLabel = this.makeButton(holoDock, 'SweepPauseBtn', 278, r2Y, 88, 30, 'Pause', () => {
+        this.pauseBtnLabel = this.makeButton(holoDock, 'SweepPauseBtn', 278, 0, 88, 30, 'Pause', () => {
             this.sweepPaused = !this.sweepPaused;
             this.refreshUi();
         }).label;
 
-        // Row 3: Optical RX -/+, Optical RY -/+, Reset Optics, Layer Mode
         const r3Y = -38;
         this.makeButton(holoDock, 'RxMinusBtn', -296, r3Y, 82, 30, 'RX -6', () => {
             this.autoSweep = false;
@@ -639,43 +1254,79 @@ export class CardPrototypeController extends Component {
             this.setLayerMode(next);
         }).label;
 
+        holoDock.active = false;
         this.refreshUi();
     }
 
     private refreshUi(): void {
-        const optics = this.cardView?.getOptics();
-        const stats = this.cardView?.getResourceStats();
-        const dc = director.root?.device?.numDrawCalls ?? 0;
+        const isDbg = this.mode === 'material-debug';
+        if (this.formalDockNode) {
+            this.formalDockNode.active = !isDbg && !this.motion.zoomed;
+        }
+        if (this.debugDockNode) {
+            this.debugDockNode.active = isDbg;
+        }
+        if (this.debugTopBarNode) {
+            this.debugTopBarNode.active = isDbg;
+        }
 
         if (this.titleLabel) {
-            this.titleLabel.string = `PRISM · ${this.activeCard.name} (${this.activeCard.rarityLabel}) | Var: ${this.activeVariant.toUpperCase()} | ${this.activeCard.serial}`;
+            const stateTag = isDbg
+                ? 'DEBUG'
+                : this.motion.zoomed
+                    ? 'ZOOMED'
+                    : this.motion.revealed
+                        ? 'REVEALED'
+                        : 'UNREVEALED';
+            this.titleLabel.string =
+                `PRISM · ${this.activeCard.name} (${this.activeCard.rarityLabel}) | ${this.activeVariant.toUpperCase()} | ${stateTag}`;
         }
+
         if (this.subtitleLabel) {
-            const px = optics ? optics.px.toFixed(1) : '50.0';
-            const py = optics ? optics.py.toFixed(1) : '50.0';
-            const hyp = optics ? optics.hyp.toFixed(2) : '0.00';
-            const mCnt = stats?.meshCount ?? 0;
-            const matCnt = stats?.materialCount ?? 0;
-            const texCnt = (stats?.ownedTextureCount ?? 0) + (stats?.sharedTextureCount ?? 0);
-            this.subtitleLabel.string =
-                `px:${px} py:${py} hyp:${hyp} | M:${mCnt} Mat:${matCnt} T:${texCnt} DC:${dc} | ${this.measuredFps}fps (${this.measuredFrameMs.toFixed(1)}ms)`;
+            if (!isDbg) {
+                if (this.motion.zoomed) {
+                    this.subtitleLabel.string = 'Move/Drag to tilt · Click card / outside / Esc to exit zoom';
+                } else if (this.motion.revealed) {
+                    this.subtitleLabel.string = 'Hover/Drag to tilt · Click card to inspect · New/Reset to replay';
+                } else if (this.motion.shouldAutoFlip()) {
+                    this.subtitleLabel.string = 'Common card · Auto-revealing on settle...';
+                } else {
+                    this.subtitleLabel.string = 'Hover card to feel suspense · Click/Tap card to reveal';
+                }
+            } else {
+                const optics = this.cardView?.getOptics();
+                const stats = this.cardView?.getResourceStats();
+                const dc = director.root?.device?.numDrawCalls ?? 0;
+                const px = optics ? optics.px.toFixed(1) : '50.0';
+                const py = optics ? optics.py.toFixed(1) : '50.0';
+                const hyp = optics ? optics.hyp.toFixed(2) : '0.00';
+                const mCnt = stats?.meshCount ?? 0;
+                const matCnt = stats?.materialCount ?? 0;
+                const texCnt = (stats?.ownedTextureCount ?? 0) + (stats?.sharedTextureCount ?? 0);
+                this.subtitleLabel.string =
+                    `px:${px} py:${py} hyp:${hyp} | M:${mCnt} Mat:${matCnt} T:${texCnt} DC:${dc} | ${this.measuredFps}fps (${this.measuredFrameMs.toFixed(1)}ms)`;
+            }
         }
 
         for (const [view, bg] of this.viewButtons.entries()) {
-            this.paintButtonBg(bg, 80, 32, view === this.currentView);
+            this.paintButtonBg(bg, 82, 30, view === this.currentView);
         }
-        for (const [cid, bg] of this.cardButtons.entries()) {
-            this.paintButtonBg(bg, 104, 30, cid === this.activeCard.id);
+        for (const [key, bg] of this.cardButtons.entries()) {
+            const cid = key.replace(/^(formal|dbg)_/, '');
+            this.paintButtonBg(bg, 104, key.startsWith('formal_') ? 28 : 30, cid === this.activeCard.id);
         }
-        for (const [v, bg] of this.variantButtons.entries()) {
-            this.paintButtonBg(bg, 78, 30, v === this.activeVariant);
+        for (const [key, bg] of this.variantButtons.entries()) {
+            const v = String(key).replace(/^(formal|dbg)_/, '');
+            this.paintButtonBg(bg, key.startsWith('formal_') ? 106 : 78, key.startsWith('formal_') ? 28 : 30, v === this.activeVariant);
         }
+
+        if (this.modeToggleLabel) this.modeToggleLabel.string = isDbg ? 'Debug: ON' : 'Debug: OFF';
+        if (this.reducedBtnLabel) this.reducedBtnLabel.string = this.reducedMotion ? 'Motion: Red.' : 'Motion: Full';
         if (this.holoBtnLabel) this.holoBtnLabel.string = this.holoEnabled ? 'Holo: ON' : 'Holo: OFF';
         if (this.poseBtnLabel) this.poseBtnLabel.string = this.poseLinked ? 'Pose: Tilt' : 'Pose: Flat';
         if (this.sweepBtnLabel) this.sweepBtnLabel.string = this.autoSweep ? 'Sweep: ON' : 'Sweep: OFF';
         if (this.pauseBtnLabel) this.pauseBtnLabel.string = this.sweepPaused ? 'Resume' : 'Pause';
         if (this.layerBtnLabel) this.layerBtnLabel.string = `Layer: ${this.layerMode}`;
-        if (this.dockToggleLabel) this.dockToggleLabel.string = this.debugDockVisible ? 'Panel: ON' : 'Panel: OFF';
     }
 
     private makeText(parent: Node, name: string, text: string, y: number, size: number): Label {
@@ -709,11 +1360,13 @@ export class CardPrototypeController extends Component {
         node.layer = Layers.Enum.UI_2D;
         node.parent = parent;
         node.setPosition(x, y, 0);
-        node.addComponent(UITransform).setContentSize(w, h);
+        const ui = node.addComponent(UITransform);
+        ui.setContentSize(w, h);
         const bg = node.addComponent(Graphics);
         this.paintButtonBg(bg, w, h, false);
         node.addComponent(Button);
         node.on(Button.EventType.CLICK, onClick, this);
+        this.interactiveUiTargets.push({ node, ui });
 
         const lblNode = new Node(`${name}_Label`);
         lblNode.layer = Layers.Enum.UI_2D;
@@ -758,24 +1411,97 @@ export class CardPrototypeController extends Component {
                 this.setOpticalTilt(rxDeg, ryDeg);
             },
             setPoseLinked: (linked: boolean) => {
+                this.enterMaterialDebug();
                 this.poseLinked = linked;
-                this.syncOpticsAndPose();
+                this.syncMaterialDebugPose();
                 this.refreshUi();
             },
             setLayerMode: (mode: HoloDebugLayerMode) => this.setLayerMode(mode),
             setAutoSweep: (running: boolean, paused = false) => {
+                this.enterMaterialDebug();
                 this.autoSweep = running;
                 this.sweepPaused = paused;
                 this.refreshUi();
             },
             setFiveCardStress: (enabled: boolean) => this.setFiveCardStress(enabled),
+            setInteractionMode: (mode: CardPrototypeMode) => this.setInteractionMode(mode),
+            setReducedMotion: (enabled: boolean) => this.setReducedMotion(enabled),
+            setTimeScale: (scale: number) => {
+                this.timeScale = Math.max(0, scale);
+            },
+            advanceTime: (dtSec: number) => {
+                if (this.mode !== 'formal' || !this.cardView) return;
+                this.updateMetrics(this.tmpViewport, this.tmpHoverLayout);
+                const frame = this.motion.step(dtSec, this.tmpViewport);
+                this.lastFrame = frame;
+                this.cardView.applyMotionFrame(frame);
+                this.updateGroundShadow(frame);
+            },
+            resetCard: () => this.resetInteractiveCard(),
+            triggerReveal: () => {
+                const ok = this.motion.reveal();
+                this.refreshUi();
+                return ok;
+            },
+            getCardScreenBounds: () => this.getCardScreenBounds(),
+            getMotionState: () => {
+                const f = this.lastFrame;
+                return {
+                    mode: this.mode,
+                    cardId: this.activeCard.id,
+                    rarity: this.activeCard.rarity,
+                    variant: this.activeVariant,
+                    reducedMotion: this.reducedMotion,
+                    timeScale: this.timeScale,
+                    clockSec: Number(this.motion.clockSec.toFixed(4)),
+                    settled: this.motion.settled,
+                    revealed: this.motion.revealed,
+                    frontShown: this.motion.frontShown,
+                    hovered: this.motion.hovered,
+                    zoomed: this.motion.zoomed,
+                    kbFocused: this.motion.kbFocused,
+                    autoFlipScheduled: this.motion.autoFlipScheduled,
+                    flippedAt: Number(this.motion.flippedAt.toFixed(4)),
+                    touchHoldUntil: Number(this.motion.touchHoldUntil.toFixed(4)),
+                    flipDeg: Number(this.motion.flip.x.toFixed(3)),
+                    poseX: Number(this.motion.pose.x.x.toFixed(2)),
+                    poseY: Number(this.motion.pose.y.x.toFixed(2)),
+                    poseZ: Number(this.motion.pose.z.x.toFixed(2)),
+                    poseScale: Number(this.motion.pose.s.x.toFixed(4)),
+                    rxDeg: f ? Number(f.rxDeg.toFixed(3)) : 0,
+                    tiltRyDeg: f ? Number(f.tiltRyDeg.toFixed(3)) : 0,
+                    totalRyDeg: f ? Number(f.totalRyDeg.toFixed(3)) : 180,
+                    rzDeg: f ? Number(f.rzDeg.toFixed(3)) : 0,
+                    hx: Number(this.motion.hx.toFixed(3)),
+                    hy: Number(this.motion.hy.toFixed(3)),
+                    px: f ? Number(f.optics.px.toFixed(2)) : 50,
+                    py: f ? Number(f.optics.py.toFixed(2)) : 50,
+                    hyp: f ? Number(f.optics.hyp.toFixed(3)) : 0,
+                    charPopZ: this.cardView?.getCharPopWorldZ() ?? 0,
+                    charOpacity: f ? Number(f.charOpacity.toFixed(3)) : 0,
+                    charShadowAlpha: f ? Number(f.charShadowAlpha.toFixed(3)) : 0,
+                    eyeScaleY: f ? Number(f.expression.eyeScaleY.toFixed(3)) : 1,
+                    normalOpacity: f ? Number(f.expression.normalOpacity.toFixed(3)) : 1,
+                    joyOpacity: f ? Number(f.expression.joyOpacity.toFixed(3)) : 0,
+                    joyScale: f ? Number(f.expression.joyScale.toFixed(3)) : 0.86,
+                    isBlinking: f?.expression.isBlinking ?? false,
+                    backAuraActive: f?.backAura.active ?? false,
+                    backGlowAlpha: f ? Number(f.backAura.glowAlpha.toFixed(3)) : 0,
+                    backCrestScale: f ? Number(f.backAura.crestScale.toFixed(3)) : 1,
+                    backCrestGlow: f ? Number(f.backAura.crestGlow.toFixed(3)) : 0,
+                    onRevealCount: this.onRevealCount,
+                    onRevealSettledCount: this.onRevealSettledCount,
+                };
+            },
             getStats: () => {
                 const res = this.cardView?.getResourceStats();
                 const optics = this.cardView?.getOptics();
                 const sorted = this.frameSamplesMs.slice().sort((a, b) => a - b);
                 const p50 = sorted.length ? sorted[Math.floor((sorted.length - 1) * 0.5)] : this.measuredFrameMs;
                 const p95 = sorted.length ? sorted[Math.floor((sorted.length - 1) * 0.95)] : this.measuredFrameMs;
+                const maxMs = sorted.length ? sorted[sorted.length - 1] : this.measuredFrameMs;
                 return {
+                    mode: this.mode,
                     cardId: this.activeCard.id,
                     cardName: this.activeCard.name,
                     rarity: this.activeCard.rarity,
@@ -804,6 +1530,7 @@ export class CardPrototypeController extends Component {
                     avgFrameMs: Number(this.measuredFrameMs.toFixed(2)),
                     p50FrameMs: Number(p50.toFixed(2)),
                     p95FrameMs: Number(p95.toFixed(2)),
+                    maxFrameMs: Number(maxMs.toFixed(2)),
                     cpuUpdateMs: Number(this.cpuUpdateMs.toFixed(3)),
                     dims: {
                         width: this.cardView?.dims.width ?? 0,

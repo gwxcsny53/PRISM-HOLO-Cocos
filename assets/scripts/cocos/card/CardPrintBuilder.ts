@@ -305,25 +305,6 @@ function drawBaseFrameAndWindow(
     });
     ctx.fillRect(winX, winY, winW, winH);
 
-    // .art-floor-shadow (`styles.css:1262-1277`)
-    fillEllipticalRadialGradient(
-        ctx,
-        winX + winW * 0.24,
-        winY + winH * (1 - 0.065 - 0.09),
-        winW * 0.52,
-        winH * 0.09,
-        {
-            centerXRatio: 0.5,
-            centerYRatio: 0.5,
-            radiusXRatio: 0.5,
-            radiusYRatio: 0.5,
-            stops: [
-                { offset: 0.0, color: 'rgba(0, 0, 0, 0.56)' },
-                { offset: 1.0, color: 'rgba(0, 0, 0, 0.0)' },
-            ],
-        },
-    );
-
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
     ctx.lineWidth = w * 0.008;
     drawRoundedRectPath(ctx, winX, winY + 2, winW, winH, winR);
@@ -489,15 +470,162 @@ function drawPlaqueAndStamp(
  */
 export class CardPrintBuilder {
     private static sharedBackTex: Texture2D | null = null;
+    private static sharedBackBaseTex: Texture2D | null = null;
+    private static sharedBackCrestTex: Texture2D | null = null;
     private static sharedGlitterTex: Texture2D | null = null;
+    private static sharedEyeTex: Texture2D | null = null;
+    private static sharedMouthTex: Texture2D | null = null;
 
     /** Shared cached 1024x1434 collector card back (`styles.css:1103-1175`). */
     public static getSharedBackTexture(): Texture2D {
         if (this.sharedBackTex && this.sharedBackTex.isValid) {
             return this.sharedBackTex;
         }
-        this.sharedBackTex = this.buildBackTexture();
+        this.sharedBackTex = this.buildBackTexture(undefined, true);
         return this.sharedBackTex;
+    }
+
+    /** Shared cached 1024x1434 collector card back WITHOUT central crest (`S2.3.3` layered shader). */
+    public static getSharedBackBaseTexture(): Texture2D {
+        if (this.sharedBackBaseTex && this.sharedBackBaseTex.isValid) {
+            return this.sharedBackBaseTex;
+        }
+        this.sharedBackBaseTex = this.buildBackTexture(undefined, false);
+        return this.sharedBackBaseTex;
+    }
+
+    /** Shared cached 256x256 circular holographic crest + gem for independent back hover scale. */
+    public static getSharedBackCrestTexture(): Texture2D {
+        if (this.sharedBackCrestTex && this.sharedBackCrestTex.isValid) {
+            return this.sharedBackCrestTex;
+        }
+        const size = 256;
+        const [canvas, ctx] = createCanvas(size, size);
+        ctx.clearRect(0, 0, size, size);
+        const cx = size * 0.5;
+        const cy = size * 0.5;
+        const r = size * 0.47;
+
+        const crestGrad = ctx.createRadialGradient(cx - r * 0.3, cy - r * 0.35, r * 0.08, cx, cy, r);
+        crestGrad.addColorStop(0.0, 'rgba(255, 255, 255, 0.45)');
+        crestGrad.addColorStop(0.68, 'rgba(30, 38, 76, 0.88)');
+        crestGrad.addColorStop(1.0, 'rgba(22, 28, 58, 0.94)');
+        ctx.fillStyle = crestGrad;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.clip();
+        ctx.globalAlpha = 0.24;
+        ctx.fillStyle = createCssLinearGradient(ctx, cx - r, cy - r, r * 2, r * 2, {
+            angleDeg: 112,
+            stops: [
+                { offset: 0.0, color: '#ff75a8' },
+                { offset: 0.25, color: '#ffd166' },
+                { offset: 0.5, color: '#9eff87' },
+                { offset: 0.75, color: '#66e3ff' },
+                { offset: 1.0, color: '#9c8aff' },
+            ],
+        });
+        ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+        ctx.restore();
+
+        ctx.strokeStyle = 'rgba(238, 218, 168, 0.58)';
+        ctx.lineWidth = Math.max(2, size * 0.018);
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.save();
+        ctx.fillStyle = '#fff6dc';
+        ctx.shadowColor = 'rgba(255, 230, 168, 0.65)';
+        ctx.shadowBlur = size * 0.08;
+        ctx.font = `700 ${Math.round(size * 0.35)}px system-ui, -apple-system, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(CARD_BACK_COPY.gemMark, cx, cy + size * 0.014);
+        ctx.restore();
+
+        this.sharedBackCrestTex = canvasToTexture(canvas);
+        return this.sharedBackCrestTex;
+    }
+
+    /** Shared 128x128 normal eye sprite (`main.js:263-269`). */
+    public static getSharedEyeTexture(): Texture2D {
+        if (this.sharedEyeTex && this.sharedEyeTex.isValid) {
+            return this.sharedEyeTex;
+        }
+        const size = 128;
+        const [canvas, ctx] = createCanvas(size, size);
+        ctx.clearRect(0, 0, size, size);
+        const sx = size / 24;
+        const sy = size / 28;
+        ctx.save();
+        ctx.scale(sx, sy);
+        ctx.fillStyle = '#1b1417';
+        ctx.beginPath();
+        ctx.ellipse(12, 14, 9.5, 11.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(8.5, 9.5, 3.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx.beginPath();
+        ctx.arc(15.5, 18.2, 1.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        this.sharedEyeTex = canvasToTexture(canvas);
+        return this.sharedEyeTex;
+    }
+
+    /** Shared 128x64 normal smile mouth sprite (`main.js:271-275`). */
+    public static getSharedMouthTexture(): Texture2D {
+        if (this.sharedMouthTex && this.sharedMouthTex.isValid) {
+            return this.sharedMouthTex;
+        }
+        const w = 128;
+        const h = 64;
+        const [canvas, ctx] = createCanvas(w, h);
+        ctx.clearRect(0, 0, w, h);
+        ctx.save();
+        ctx.scale(w / 28, h / 14);
+        ctx.strokeStyle = '#1b1417';
+        ctx.lineWidth = 3.2;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(4, 4.5);
+        ctx.quadraticCurveTo(14, 13, 24, 4.5);
+        ctx.stroke();
+        ctx.restore();
+        this.sharedMouthTex = canvasToTexture(canvas);
+        return this.sharedMouthTex;
+    }
+
+    /** Explicit shared texture cleanup for stage shutdown. Never called from individual CardView instances. */
+    public static releaseSharedTextures(): void {
+        const list = [
+            this.sharedBackTex,
+            this.sharedBackBaseTex,
+            this.sharedBackCrestTex,
+            this.sharedGlitterTex,
+            this.sharedEyeTex,
+            this.sharedMouthTex,
+        ];
+        for (const tex of list) {
+            if (tex && tex.isValid) {
+                tex.destroy();
+            }
+        }
+        this.sharedBackTex = null;
+        this.sharedBackBaseTex = null;
+        this.sharedBackCrestTex = null;
+        this.sharedGlitterTex = null;
+        this.sharedEyeTex = null;
+        this.sharedMouthTex = null;
     }
 
     /**
@@ -559,18 +687,49 @@ export class CardPrintBuilder {
         return canvasToTexture(canvas, existing);
     }
 
-    /** Legacy combined non-holo card front texture (`S2.3.1`). */
-    public static buildFrontTexture(card: CardDefinition, existing?: Texture2D): Texture2D {
+    /** Complete composite fallback texture (`1024x1434`, base + floor shadow + plaque + stamp). */
+    public static buildCompositeFrontFallbackTexture(
+        card: CardDefinition,
+        variant: CardFoilVariant,
+        existing?: Texture2D,
+    ): Texture2D {
         const w = 1024;
         const h = 1434;
         const [canvas, ctx] = createCanvas(w, h);
         ctx.clearRect(0, 0, w, h);
         drawBaseFrameAndWindow(ctx, w, h, card);
-        drawPlaqueAndStamp(ctx, w, h, card, 'none');
+
+        const winX = w * 0.064;
+        const winY = h * 0.048;
+        const winW = w * (1 - 0.064 * 2);
+        const winH = h * (1 - 0.048 - 0.366);
+        fillEllipticalRadialGradient(
+            ctx,
+            winX + winW * 0.24,
+            winY + winH * (1 - 0.065 - 0.09),
+            winW * 0.52,
+            winH * 0.09,
+            {
+                centerXRatio: 0.5,
+                centerYRatio: 0.5,
+                radiusXRatio: 0.5,
+                radiusYRatio: 0.5,
+                stops: [
+                    { offset: 0.0, color: 'rgba(0, 0, 0, 0.56)' },
+                    { offset: 1.0, color: 'rgba(0, 0, 0, 0.0)' },
+                ],
+            },
+        );
+        drawPlaqueAndStamp(ctx, w, h, card, variant);
         return canvasToTexture(canvas, existing);
     }
 
-    public static buildBackTexture(existing?: Texture2D): Texture2D {
+    /** Legacy combined non-holo card front texture (`S2.3.1`). */
+    public static buildFrontTexture(card: CardDefinition, existing?: Texture2D): Texture2D {
+        return this.buildCompositeFrontFallbackTexture(card, 'none', existing);
+    }
+
+    public static buildBackTexture(existing?: Texture2D, includeCrest = true): Texture2D {
         const w = 1024;
         const h = 1434;
         const [canvas, ctx] = createCanvas(w, h);
@@ -684,63 +843,65 @@ export class CardPrintBuilder {
         ctx.stroke();
         ctx.restore();
 
-        // Central crest (`styles.css:1129-1155`) with static rainbow soft-light sheen
-        const crestX = w * 0.5;
-        const crestY = h * 0.472;
-        const crestR = w * 0.12;
-        ctx.save();
-        ctx.shadowColor = 'rgba(228, 211, 168, 0.28)';
-        ctx.shadowBlur = w * 0.035;
-        const crestGrad = ctx.createRadialGradient(
-            crestX - crestR * 0.3,
-            crestY - crestR * 0.35,
-            crestR * 0.08,
-            crestX,
-            crestY,
-            crestR,
-        );
-        crestGrad.addColorStop(0.0, 'rgba(255, 255, 255, 0.45)');
-        crestGrad.addColorStop(0.68, 'rgba(30, 38, 76, 0.88)');
-        crestGrad.addColorStop(1.0, 'rgba(22, 28, 58, 0.94)');
-        ctx.fillStyle = crestGrad;
-        ctx.beginPath();
-        ctx.arc(crestX, crestY, crestR, 0, Math.PI * 2);
-        ctx.fill();
+        if (includeCrest) {
+            // Central crest (`styles.css:1129-1155`) with static rainbow soft-light sheen
+            const crestX = w * 0.5;
+            const crestY = h * 0.472;
+            const crestR = w * 0.12;
+            ctx.save();
+            ctx.shadowColor = 'rgba(228, 211, 168, 0.28)';
+            ctx.shadowBlur = w * 0.035;
+            const crestGrad = ctx.createRadialGradient(
+                crestX - crestR * 0.3,
+                crestY - crestR * 0.35,
+                crestR * 0.08,
+                crestX,
+                crestY,
+                crestR,
+            );
+            crestGrad.addColorStop(0.0, 'rgba(255, 255, 255, 0.45)');
+            crestGrad.addColorStop(0.68, 'rgba(30, 38, 76, 0.88)');
+            crestGrad.addColorStop(1.0, 'rgba(22, 28, 58, 0.94)');
+            ctx.fillStyle = crestGrad;
+            ctx.beginPath();
+            ctx.arc(crestX, crestY, crestR, 0, Math.PI * 2);
+            ctx.fill();
 
-        // Subtle rainbow crest accent (`styles.css:1142-1143`)
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(crestX, crestY, crestR, 0, Math.PI * 2);
-        ctx.clip();
-        ctx.globalAlpha = 0.22;
-        ctx.fillStyle = createCssLinearGradient(ctx, crestX - crestR, crestY - crestR, crestR * 2, crestR * 2, {
-            angleDeg: 112,
-            stops: [
-                { offset: 0.0, color: '#ff75a8' },
-                { offset: 0.25, color: '#ffd166' },
-                { offset: 0.5, color: '#9eff87' },
-                { offset: 0.75, color: '#66e3ff' },
-                { offset: 1.0, color: '#9c8aff' },
-            ],
-        });
-        ctx.fillRect(crestX - crestR, crestY - crestR, crestR * 2, crestR * 2);
-        ctx.restore();
+            // Subtle rainbow crest accent (`styles.css:1142-1143`)
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(crestX, crestY, crestR, 0, Math.PI * 2);
+            ctx.clip();
+            ctx.globalAlpha = 0.22;
+            ctx.fillStyle = createCssLinearGradient(ctx, crestX - crestR, crestY - crestR, crestR * 2, crestR * 2, {
+                angleDeg: 112,
+                stops: [
+                    { offset: 0.0, color: '#ff75a8' },
+                    { offset: 0.25, color: '#ffd166' },
+                    { offset: 0.5, color: '#9eff87' },
+                    { offset: 0.75, color: '#66e3ff' },
+                    { offset: 1.0, color: '#9c8aff' },
+                ],
+            });
+            ctx.fillRect(crestX - crestR, crestY - crestR, crestR * 2, crestR * 2);
+            ctx.restore();
 
-        ctx.shadowBlur = 0;
-        ctx.strokeStyle = 'rgba(238, 218, 168, 0.58)';
-        ctx.lineWidth = Math.max(2, w * 0.0045);
-        ctx.beginPath();
-        ctx.arc(crestX, crestY, crestR, 0, Math.PI * 2);
-        ctx.stroke();
+            ctx.shadowBlur = 0;
+            ctx.strokeStyle = 'rgba(238, 218, 168, 0.58)';
+            ctx.lineWidth = Math.max(2, w * 0.0045);
+            ctx.beginPath();
+            ctx.arc(crestX, crestY, crestR, 0, Math.PI * 2);
+            ctx.stroke();
 
-        ctx.fillStyle = '#fff6dc';
-        ctx.shadowColor = 'rgba(255, 230, 168, 0.65)';
-        ctx.shadowBlur = w * 0.025;
-        ctx.font = `700 ${Math.round(w * 0.085)}px system-ui, -apple-system, sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(CARD_BACK_COPY.gemMark, crestX, crestY + w * 0.004);
-        ctx.restore();
+            ctx.fillStyle = '#fff6dc';
+            ctx.shadowColor = 'rgba(255, 230, 168, 0.65)';
+            ctx.shadowBlur = w * 0.025;
+            ctx.font = `700 ${Math.round(w * 0.085)}px system-ui, -apple-system, sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(CARD_BACK_COPY.gemMark, crestX, crestY + w * 0.004);
+            ctx.restore();
+        }
 
         ctx.save();
         const labelFont = Math.round(w * 0.031);
@@ -752,6 +913,89 @@ export class CardPrintBuilder {
         ctx.textBaseline = 'bottom';
         drawSpacedText(ctx, CARD_BACK_COPY.bottomLabel, w * 0.5, h * (1 - 0.115), labelFont * 0.24, 'center');
         ctx.restore();
+
+        return canvasToTexture(canvas, existing);
+    }
+
+    /** Clean character body + drop-shadow (`512x512`, no eyes/mouth baked for shader blinking/joy). */
+    public static buildCharacterBodyTexture(
+        bodyTexture: Texture2D,
+        existing?: Texture2D,
+    ): Texture2D {
+        const size = 512;
+        const [canvas, ctx] = createCanvas(size, size);
+        ctx.clearRect(0, 0, size, size);
+
+        ctx.save();
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.38)';
+        ctx.shadowBlur = size * 0.032;
+        ctx.shadowOffsetY = size * 0.018;
+        const imgData = (bodyTexture.image as unknown as { data?: unknown })?.data ?? bodyTexture.image;
+        drawImageSourceToCanvas(ctx, imgData, 0, 0, size, size);
+        ctx.restore();
+
+        return canvasToTexture(canvas, existing);
+    }
+
+    /** Per-card Joy expression overlay (`512x512`) strictly ported from `joyOverlaySvg` (`main.js:277-292`). */
+    public static buildCharacterJoyTexture(
+        card: CardDefinition,
+        existing?: Texture2D,
+    ): Texture2D {
+        const size = 512;
+        const [canvas, ctx] = createCanvas(size, size);
+        ctx.clearRect(0, 0, size, size);
+
+        const rig = card.character;
+        if (rig.rigged && rig.eyeLeft && rig.eyeRight && rig.mouth) {
+            const s = size / 100;
+            const lx = rig.eyeLeft.x + rig.eyeLeft.size * 0.5;
+            const ly = rig.eyeLeft.y + rig.eyeLeft.size * 0.55;
+            const rx = rig.eyeRight.x + rig.eyeRight.size * 0.5;
+            const ry = rig.eyeRight.y + rig.eyeRight.size * 0.55;
+            const mx = rig.mouth.x + rig.mouth.width * 0.5;
+            const my = rig.mouth.y + 1.5;
+            const r = rig.eyeLeft.size * 0.48;
+
+            ctx.save();
+            ctx.scale(s, s);
+
+            // Rosy cheeks
+            ctx.fillStyle = 'rgba(255, 107, 139, 0.45)';
+            ctx.beginPath();
+            ctx.ellipse(lx - r * 0.9, ly + r * 1.05, r * 0.85, r * 0.48, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.ellipse(rx + r * 0.9, ry + r * 1.05, r * 0.85, r * 0.48, 0, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Arched happy eyes
+            ctx.strokeStyle = '#1b1417';
+            ctx.lineWidth = 2.4;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(lx - r, ly + r * 0.2);
+            ctx.quadraticCurveTo(lx, ly - r * 1.05, lx + r, ly + r * 0.2);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(rx - r, ry + r * 0.2);
+            ctx.quadraticCurveTo(rx, ry - r * 1.05, rx + r, ry + r * 0.2);
+            ctx.stroke();
+
+            // Open happy mouth (`fill="#d9385a" stroke="#1b1417"`)
+            ctx.fillStyle = '#d9385a';
+            ctx.strokeStyle = '#1b1417';
+            ctx.lineWidth = 1.8;
+            ctx.lineJoin = 'round';
+            ctx.beginPath();
+            ctx.moveTo(mx - 4.2, my);
+            ctx.quadraticCurveTo(mx, my + 6.2, mx + 4.2, my);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.restore();
+        }
 
         return canvasToTexture(canvas, existing);
     }

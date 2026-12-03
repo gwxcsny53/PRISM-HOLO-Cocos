@@ -18,6 +18,7 @@ CCEffect %{
         holoStyleB:   { value: [0.74, 1.48, 1.42, 4.0] }
         holoStyleC:   { value: [0.0, 0.0, 0.0, 1.0] }
         debugParams:  { value: [0.0, 2.0, 2.8, 0.0] }
+        fxParams:     { value: [1.0, 0.0, 0.0, 0.0] }
 }%
 
 CCProgram card-holo-vs %{
@@ -57,6 +58,7 @@ CCProgram card-holo-fs %{
     vec4 holoStyleB;   // x: brightness, y: contrast, z: saturate, w: rainbowBgScale
     vec4 holoStyleC;   // x: windowMaskOnly, y: beamMode (0=none,1=ultra,2=secret), z: glitterMainMask, w: glitterAfter
     vec4 debugParams;  // x: debugLayer (0..5), y: glitterRepeatX, z: glitterRepeatY, w: goldRimFlag
+    vec4 fxParams;     // x: charShadowAlpha (0..1), y/z/w: reserved
   };
 
   vec3 sampleRainbowStop(float g) {
@@ -247,6 +249,17 @@ CCProgram card-holo-fs %{
     }
     if (debugMode == 5) {
       return CCFragOutput(vec4(vec3(clearcoatWhiteA), 1.0));
+    }
+
+    // Dynamic art-window floor shadow under Z-popped character (`styles.css:1244-1255`, 0.4s fade)
+    float charShadowVis = clamp(fxParams.x, 0.0, 1.0) * windowSdfMask;
+    if (charShadowVis > 0.002) {
+      vec2 shDelta = vec2((v_uv.x - 0.5) / 0.18312, (v_uv.y - 0.49336) / 0.03223);
+      float shR = length(shDelta);
+      if (shR < 1.0) {
+        float shA = (1.0 - smoothstep(0.0, 1.0, shR)) * 0.56 * charShadowVis;
+        baseRgb *= (1.0 - shA);
+      }
     }
 
     vec3 col = baseRgb;

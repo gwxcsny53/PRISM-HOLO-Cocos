@@ -1,0 +1,133 @@
+CCEffect %{
+  techniques:
+  - name: transparent
+    passes:
+    - vert: card-char-vs:vert
+      frag: card-char-fs:frag
+      rasterizerState:
+        cullMode: back
+      depthStencilState:
+        depthTest: true
+        depthWrite: false
+      blendState:
+        targets:
+        - blend: true
+          blendSrc: src_alpha
+          blendDst: one_minus_src_alpha
+          blendSrcAlpha: src_alpha
+          blendDstAlpha: one_minus_src_alpha
+      properties:
+        bodyTex:      { value: white }
+        eyeTex:       { value: white }
+        mouthTex:     { value: white }
+        joyTex:       { value: black }
+        eyeLeftRect:  { value: [0.38, 0.49, 0.075, 0.0885] }
+        eyeRightRect: { value: [0.54, 0.49, 0.075, 0.0885] }
+        mouthRect:    { value: [0.47, 0.58, 0.07, 0.035] }
+        exprParamsA:  { value: [1.0, 1.0, 1.0, 0.0] }
+        exprParamsB:  { value: [0.86, 1.0, 1.0, 0.0] }
+}%
+
+CCProgram card-char-vs %{
+  precision highp float;
+  #include <legacy/input>
+  #include <builtin/uniforms/cc-global>
+  #include <legacy/decode-base>
+  #include <legacy/local-batch>
+
+  out vec2 v_uv;
+
+  vec4 vert () {
+    vec4 position;
+    CCVertInput(position);
+
+    mat4 matWorld;
+    CCGetWorldMatrix(matWorld);
+    v_uv = a_texCoord;
+
+    return cc_matProj * (cc_matView * matWorld) * position;
+  }
+}%
+
+CCProgram card-char-fs %{
+  precision highp float;
+  #include <legacy/output>
+
+  in vec2 v_uv;
+
+  uniform sampler2D bodyTex;
+  uniform sampler2D eyeTex;
+  uniform sampler2D mouthTex;
+  uniform sampler2D joyTex;
+
+  uniform CardCharUniforms {
+    vec4 eyeLeftRect;  // x, y, w, h in char quad UV (0..1)
+    vec4 eyeRightRect; // x, y, w, h in char quad UV (0..1)
+    vec4 mouthRect;    // x, y, w, h in char quad UV (0..1)
+    vec4 exprParamsA;  // x: eyeScaleY, y: normalOpacity, z: normalScale, w: joyOpacity
+    vec4 exprParamsB;  // x: joyScale, y: overallOpacity, z: riggedFlag (0|1), w: unused
+  };
+
+  vec4 alphaOver(vec4 dst, vec4 src) {
+    float outA = src.a + dst.a * (1.0 - src.a);
+    if (outA < 1e-4) {
+      return vec4(0.0);
+    }
+    vec3 outRgb = (src.rgb * src.a + dst.rgb * dst.a * (1.0 - src.a)) / outA;
+    return vec4(outRgb, outA);
+  }
+
+  vec4 sampleClamped(sampler2D tex, vec2 uv) {
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+      return vec4(0.0);
+    }
+    return texture(tex, uv);
+  }
+
+  vec4 sampleRigEye(vec4 rect, vec2 uv, float eyeScaleY, float normalScale) {
+    vec2 center = rect.xy + rect.zw * 0.5;
+    vec2 d = uv - center;
+    d.x /= max(0.05, normalScale);
+    d.y /= max(0.02, normalScale * eyeScaleY);
+    return sampleClamped(eyeTex, d / rect.zw + 0.5);
+  }
+
+  vec4 frag () {
+    vec4 col = texture(bodyTex, v_uv);
+
+    if (exprParamsB.z > 0.5) {
+      float normalAlpha = clamp(exprParamsA.y, 0.0, 1.0);
+      float normalScale = clamp(exprParamsA.z, 0.2, 1.5);
+      float eyeScaleY = clamp(exprParamsA.x, 0.04, 1.5);
+
+      if (normalAlpha > 0.002) {
+        vec4 eL = sampleRigEye(eyeLeftRect, v_uv, eyeScaleY, normalScale);
+        eL.a *= normalAlpha;
+        col = alphaOver(col, eL);
+
+        vec4 eR = sampleRigEye(eyeRightRect, v_uv, eyeScaleY, normalScale);
+        eR.a *= normalAlpha;
+        col = alphaOver(col, eR);
+
+        vec2 mCenter = mouthRect.xy + mouthRect.zw * 0.5;
+        vec2 mDelta = (v_uv - mCenter) / max(0.05, normalScale);
+        vec4 mouth = sampleClamped(mouthTex, mDelta / mouthRect.zw + 0.5);
+        mouth.a *= normalAlpha;
+        col = alphaOver(col, mouth);
+      }
+
+      float joyAlpha = clamp(exprParamsA.w, 0.0, 1.0);
+      if (joyAlpha > 0.002) {
+        float jScale = clamp(exprParamsB.x, 0.5, 1.4);
+        vec2 jUv = (v_uv - 0.5) / jScale + 0.5;
+        vec4 joy = sampleClamped(joyTex, jUv);
+        joy.a *= joyAlpha;
+        col = alphaOver(col, joy);
+      }
+    }
+
+    col.a *= clamp(exprParamsB.y, 0.0, 1.0);
+    if (col.a < 0.004) discard;
+    return CCFragOutput(col);
+  }
+}%

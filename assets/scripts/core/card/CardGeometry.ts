@@ -282,3 +282,39 @@ export function buildCardCharacterQuadMesh(layout: CardCharQuadLayout): RawMeshD
     assertUint16MeshBounds(mesh.positions.length / 3, mesh.indices, 'CardCharacterQuad');
     return mesh;
 }
+
+/** Builds a lightweight `-Z`-facing quad behind the card back for rarity suspense outer glow. */
+export function buildCardBackAuraQuadMesh(
+    dims: CardDimensions = DEFAULT_CARD_DIMENSIONS,
+    scaleX = 1.42,
+    scaleY = 1.3,
+): RawMeshData {
+    const hw = dims.width * scaleX * 0.5;
+    const hh = dims.height * scaleY * 0.5;
+    const z = -dims.thickness * 0.5 - 0.004;
+    const mesh: RawMeshData = {
+        positions: [
+            -hw, +hh, z,
+            +hw, +hh, z,
+            +hw, -hh, z,
+            -hw, -hh, z,
+        ],
+        normals: [
+            0, 0, -1,
+            0, 0, -1,
+            0, 0, -1,
+            0, 0, -1,
+        ],
+        uvs: [
+            1, 0,
+            0, 0,
+            0, 1,
+            1, 1,
+        ],
+        indices: [0, 1, 2, 0, 2, 3],
+        minPos: [-hw, -hh, z - 0.001],
+        maxPos: [+hw, +hh, z + 0.001],
+    };
+    assertUint16MeshBounds(mesh.positions.length / 3, mesh.indices, 'CardBackAura');
+    return mesh;
+}

@@ -26,7 +26,7 @@
         "__id__": 7
       },
       {
-        "__id__": 11
+        "__id__": 10
       }
     ],
     "_active": true,
@@ -265,9 +265,6 @@
     "_components": [
       {
         "__id__": 8
-      },
-      {
-        "__id__": 10
       }
     ],
     "_prefab": null,
@@ -356,18 +353,6 @@
     "_bakeToReflectionProbe": true
   },
   {
-    "__type__": "65459lboD9DnY3/gyhDYoW3",
-    "_name": "",
-    "_objFlags": 0,
-    "__editorExtras__": {},
-    "node": {
-      "__id__": 7
-    },
-    "_enabled": true,
-    "__prefab": null,
-    "_id": "3aiO+WckRJYZn95hXIvuKj"
-  },
-  {
     "__type__": "cc.Node",
     "_name": "Canvas",
     "_objFlags": 0,
@@ -377,11 +362,14 @@
     },
     "_children": [
       {
-        "__id__": 12
+        "__id__": 11
       }
     ],
     "_active": true,
     "_components": [
+      {
+        "__id__": 13
+      },
       {
         "__id__": 14
       },
@@ -428,13 +416,13 @@
     "_objFlags": 0,
     "__editorExtras__": {},
     "_parent": {
-      "__id__": 11
+      "__id__": 10
     },
     "_children": [],
     "_active": true,
     "_components": [
       {
-        "__id__": 13
+        "__id__": 12
       }
     ],
     "_prefab": null,
@@ -473,7 +461,7 @@
     "_objFlags": 0,
     "__editorExtras__": {},
     "node": {
-      "__id__": 12
+      "__id__": 11
     },
     "_enabled": true,
     "__prefab": null,
@@ -519,7 +507,7 @@
     "_objFlags": 0,
     "__editorExtras__": {},
     "node": {
-      "__id__": 11
+      "__id__": 10
     },
     "_enabled": true,
     "__prefab": null,
@@ -541,12 +529,12 @@
     "_objFlags": 0,
     "__editorExtras__": {},
     "node": {
-      "__id__": 11
+      "__id__": 10
     },
     "_enabled": true,
     "__prefab": null,
     "_cameraComponent": {
-      "__id__": 13
+      "__id__": 12
     },
     "_alignCanvasWithScreen": true,
     "_id": "c1Ye0uWm1EIJlKs1E575r2"
@@ -557,7 +545,7 @@
     "_objFlags": 0,
     "__editorExtras__": {},
     "node": {
-      "__id__": 11
+      "__id__": 10
     },
     "_enabled": true,
     "__prefab": null,
@@ -580,6 +568,18 @@
     "_alignMode": 2,
     "_lockFlags": 0,
     "_id": "114kcaO0NMFZL+uQD2kZrL"
+  },
+  {
+    "__type__": "65459lboD9DnY3/gyhDYoW3",
+    "_name": "",
+    "_objFlags": 0,
+    "__editorExtras__": {},
+    "node": {
+      "__id__": 10
+    },
+    "_enabled": true,
+    "__prefab": null,
+    "_id": "9dt9ix/MlEspY1rRWjuMQ0"
   },
   {
     "__type__": "cc.SceneGlobals",

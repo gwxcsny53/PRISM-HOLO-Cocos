@@ -44,3 +44,15 @@
 ## 登录后续作
 
 用户已完成 Creator 登录。重新打开的编辑器显示 EnvironmentTest 场景、Cube、Canvas 和已导入脚本，控制台显示 0 错误。尝试将脚本拖到 Canvas 及使用 Add Component 菜单，但没有观察到组件成功挂载；没有保存或声称运行通过。A06/A07 和双端构建仍待完成。
+
+## 2026-12-03：用户完成场景装配后的双端构建
+
+用户报告已在 Creator 完成界面改动和测试；本次复核实际场景 diff，`EnvironmentTest` 脚本从 Cube 移至 Canvas，Canvas 已引用该脚本。编辑器显示 Canvas、Camera、Cube 和灯光；用户自测的详细过程未由本次代验。
+
+Creator `E:\cocos\editor\Creator\3.8.8\CocosCreator.exe` 构建面板显示 Web Desktop 的 Start Scene 为 `db://assets/scenes/EnvironmentTest.scene`，Included Scenes 包含该场景。CLI 使用场景 meta 的真实 UUID `b25f306c-b4d7-49ef-a0db-56caf5a39e87`：
+
+- `--project F:\proj\PRISM-HOLO-Cocos --build "platform=web-desktop;startScene=b25f306c-b4d7-49ef-a0db-56caf5a39e87"`：日志显示 build task Finished（约 125.6 秒），生成 `build/web-desktop/index.html`；由于启动脚本先结束等待，未捕获实际退出码。完整日志 `local/build-logs/desktop-new.log` 和对应 error 日志。
+- 同样参数改为 `platform=web-mobile`：退出码 **36**，日志显示 Finished（约 69.5 秒），生成 `build/web-mobile/index.html`；日志为 `local/build-logs/mobile-new.log` 和对应 error 日志。两者有 runtime-bridge 诊断警告及 Rollup 警告；未将其等同运行错误。
+- 本机 Python HTTP 服务绑定 `127.0.0.1:8765`，分别访问 `http://127.0.0.1:8765/web-desktop/` 和 `http://127.0.0.1:8765/web-mobile/`。在桌面浏览器中两份构建均实际显示 Cube、标题、按钮，鼠标操作分别观察到 Count 0 → 3 → 0 → 1，Cube 旋转及恢复；浏览器捕获的 warning/error 均为空。Desktop 页面在当前视口需要滚动才能看全按钮。以上不是触摸或移动真机测试。
+
+本节更新前文历史状态：A06、A07 的桌面鼠标运行通过；A08、A09 的构建产物与桌面浏览器交互通过，桌面退出码未捕获；A10 的场景重新打开、引用及 Git 仍须最终核对。用户报告的编辑器自测与本次独立发布构建检查分开记录。原站动态连续参考、音频听测、移动真机和触摸仍待人工验收；S2 对应视觉验证开始前须补齐参考证据。尚不宣布 S1.1 全部验收通过或具备 S2 条件。

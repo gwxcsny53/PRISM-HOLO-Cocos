@@ -1,0 +1,90 @@
+CCEffect %{
+  techniques:
+  - name: opaque
+    passes:
+    - vert: lip-vs:vert
+      frag: lip-fs:frag
+      rasterizerState:
+        cullMode: back
+      depthStencilState:
+        depthTest: true
+        depthWrite: true
+      properties:
+        modeParams: { value: [0.0, 0.0, 0.0, 0.0] }
+}%
+
+CCProgram lip-vs %{
+  precision highp float;
+  #include <legacy/input>
+  #include <builtin/uniforms/cc-global>
+  #include <legacy/decode-base>
+  #include <legacy/local-batch>
+
+  out vec2 v_uv;
+
+  vec4 vert () {
+    vec4 position;
+    CCVertInput(position);
+
+    mat4 matWorld;
+    CCGetWorldMatrix(matWorld);
+    v_uv = a_texCoord;
+
+    return cc_matProj * (cc_matView * matWorld) * position;
+  }
+}%
+
+CCProgram lip-fs %{
+  precision highp float;
+  #include <legacy/output>
+
+  in vec2 v_uv;
+
+  uniform LipUniforms {
+    vec4 modeParams; // x: 0 = foil-lip (100 deg), 1 = foil-lining (97 deg); y: glintX
+  };
+
+  vec3 sampleStops(float t, float isLining) {
+    if (isLining > 0.5) {
+      // styles.css:980-989: 97deg foil-lining
+      vec3 c0 = vec3(0.867, 0.894, 0.941); // #dde4f0 0%
+      vec3 c1 = vec3(1.000, 1.000, 1.000); // #ffffff 13%
+      vec3 c2 = vec3(0.765, 0.804, 0.878); // #c3cde0 27%
+      vec3 c3 = vec3(1.000, 1.000, 1.000); // #ffffff 45%
+      vec3 c4 = vec3(0.835, 0.871, 0.929); // #d5deed 59%
+      vec3 c5 = vec3(1.000, 1.000, 1.000); // #ffffff 77%
+      vec3 c6 = vec3(0.788, 0.831, 0.902); // #c9d4e6 100%
+      if (t < 0.13) return mix(c0, c1, t / 0.13);
+      if (t < 0.27) return mix(c1, c2, (t - 0.13) / 0.14);
+      if (t < 0.45) return mix(c2, c3, (t - 0.27) / 0.18);
+      if (t < 0.59) return mix(c3, c4, (t - 0.45) / 0.14);
+      if (t < 0.77) return mix(c4, c5, (t - 0.59) / 0.18);
+      return mix(c5, c6, (t - 0.77) / 0.23);
+    }
+
+    // styles.css:1017-1027: 100deg foil-lip
+    vec3 l0 = vec3(0.953, 0.965, 0.984); // #f3f6fb 0%
+    vec3 l1 = vec3(1.000, 1.000, 1.000); // #ffffff 14%
+    vec3 l2 = vec3(0.722, 0.761, 0.839); // #b8c2d6 28%
+    vec3 l3 = vec3(1.000, 1.000, 1.000); // #ffffff 43%
+    vec3 l4 = vec3(0.773, 0.812, 0.886); // #c5cfe2 58%
+    vec3 l5 = vec3(0.988, 0.992, 1.000); // #fcfdff 73%
+    vec3 l6 = vec3(0.698, 0.741, 0.820); // #b2bdd1 87%
+    vec3 l7 = vec3(0.933, 0.945, 0.969); // #eef1f7 100%
+    if (t < 0.14) return mix(l0, l1, t / 0.14);
+    if (t < 0.28) return mix(l1, l2, (t - 0.14) / 0.14);
+    if (t < 0.43) return mix(l2, l3, (t - 0.28) / 0.15);
+    if (t < 0.58) return mix(l3, l4, (t - 0.43) / 0.15);
+    if (t < 0.73) return mix(l4, l5, (t - 0.58) / 0.15);
+    if (t < 0.87) return mix(l5, l6, (t - 0.73) / 0.14);
+    return mix(l6, l7, (t - 0.87) / 0.13);
+  }
+
+  vec4 frag () {
+    float isLining = step(0.5, modeParams.x);
+    float glintShift = modeParams.y * 0.04;
+    float t = clamp(v_uv.x * 0.985 + v_uv.y * 0.173 - 0.08 + glintShift, 0.0, 1.0);
+    vec3 col = sampleStops(t, isLining);
+    return CCFragOutput(vec4(col, 1.0));
+  }
+}%

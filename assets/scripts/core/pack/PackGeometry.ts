@@ -13,6 +13,10 @@
  * Pure TypeScript module: zero dependency on `cc`, `DOM`, or `window`.
  */
 
+import type { TearContour97, TearVertex } from './TearGeometry';
+
+export type { TearContour97, TearVertex };
+
 export interface PackDimensions {
     width: number;
     height: number;
@@ -40,26 +44,17 @@ export interface RawMeshData {
     maxPos: [number, number, number];
 }
 
-/**
- * S2.2-ready tear vertex and 97-point contour contract (`src/main.js:451-526`).
- * S2.1 keeps `tearContour` unset (sealed pack), while preserving the exact
- * coordinate and UV layout so S2.2 can split/clip body, flap, and gussets.
- */
-export interface TearVertex {
-    xPercent: number;
-    yPercent: number;
-    lipWidth: number;
-}
-
-export interface TearContour97 {
-    vertices: readonly TearVertex[];
-    progress: number;
-    direction: 1 | -1;
-}
-
 export interface PackFaceOptions {
     tearContour?: TearContour97 | null;
     vRange?: [number, number];
+}
+
+export function clamp01(v: number): number {
+    return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+export function lerpNum(a: number, b: number, t: number): number {
+    return a + (b - a) * t;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -78,7 +73,7 @@ function normalizeVRange(options?: PackFaceOptions): [number, number] {
     return [vMin, vMax];
 }
 
-function getToothV(dims: PackDimensions): number {
+export function getToothV(dims: PackDimensions = DEFAULT_PACK_DIMENSIONS): number {
     return ((dims.width / dims.toothCount) * 0.5) / dims.height;
 }
 
@@ -115,7 +110,7 @@ export function getPouchHorizontalBounds(v: number, dims: PackDimensions = DEFAU
  * Computes half-thickness at the left/right edges (`uNorm = 0 or 1`) so that
  * crimped top/bottom seals pinch flat while the pouch body accommodates gusset depth.
  */
-function getEdgeHalfThickness(v: number, dims: PackDimensions): number {
+export function getEdgeHalfThickness(v: number, dims: PackDimensions = DEFAULT_PACK_DIMENSIONS): number {
     const sealHalf = dims.depth * 0.045;
     const edgeMaxHalf = dims.depth * 0.34;
     const startV = 0.116;
@@ -155,7 +150,7 @@ export function getSawtoothEdgeV(u: number, isBottom: boolean, dims: PackDimensi
     return isBottom ? 1 - toothV * (1 - toothWave) : toothV * (1 - toothWave);
 }
 
-function buildRowStops(dims: PackDimensions, vMin: number, vMax: number): number[] {
+export function buildRowStops(dims: PackDimensions, vMin: number, vMax: number, extraStops?: readonly number[]): number[] {
     if (vMax <= vMin + 1e-6) {
         return [];
     }
@@ -185,6 +180,11 @@ function buildRowStops(dims: PackDimensions, vMin: number, vMax: number): number
     }
     for (const a of anchors) {
         raw.push(a);
+    }
+    if (extraStops) {
+        for (const s of extraStops) {
+            raw.push(s);
+        }
     }
     const filtered = raw
         .filter((v) => v >= vMin - 1e-6 && v <= vMax + 1e-6)
@@ -217,7 +217,7 @@ function triangleAreaSq2x(positions: number[], i0: number, i1: number, i2: numbe
     return nx * nx + ny * ny + nz * nz;
 }
 
-function pushNonDegenerateTriangle(
+export function pushNonDegenerateTriangle(
     positions: number[],
     indices: number[],
     i0: number,
@@ -229,7 +229,7 @@ function pushNonDegenerateTriangle(
     }
 }
 
-function finalizeMeshBoundsAndNormals(
+export function finalizeMeshBoundsAndNormals(
     positions: number[],
     uvs: number[],
     indices: number[],

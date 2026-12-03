@@ -38,10 +38,13 @@ import {
     type TearDirection,
     generateTearLine,
     steerRemainingTear,
+    tearYAt,
 } from '../../core/pack/TearGeometry';
 import {
     type MascotFeedbackFlags,
+    type PointerGestureRecord,
     TearInteractionController,
+    isLocalPackPointHit,
 } from '../../core/pack/TearInteractionController';
 import {
     ORIG_PACK_HEIGHT_PX,
@@ -71,7 +74,9 @@ interface DebugHook {
     setViewMode: (mode: PackViewMode) => void;
     setReducedMotion: (enabled: boolean) => void;
     setDebugPanelVisible: (visible: boolean) => void;
+    setHitAreaDebugVisible: (visible: boolean) => void;
     setOnPackOpened: (cb: (() => void) | null) => void;
+    getLastGestureRecord: () => PointerGestureRecord | null;
     hitTestClientPoint: (clientX: number, clientY: number) => boolean;
     getPackGrabClientBounds: () => {
         left: number;
@@ -173,6 +178,7 @@ export class PackPrototypeController extends Component {
     private viewMode: PackViewMode = 'interactive';
     private reducedMotion = false;
     private debugPanelVisible = false;
+    private hitAreaDebugVisible = false;
 
     private tearContour: TearContour97 = generateTearLine();
     private tearSequence = new TearSequenceController();
@@ -184,7 +190,6 @@ export class PackPrototypeController extends Component {
     private stripInspectMode: StripInspectMode = 'in-place';
     private pendingJustBurst = false;
     private tearDirty = false;
-    private lastDragEndMs = 0;
 
     private lastStripPos: [number, number, number] = [0, 0, 0];
     private lastPackFallOffsetY = 0;
@@ -198,6 +203,9 @@ export class PackPrototypeController extends Component {
     private readonly tmpLocalO = new Vec3();
     private readonly tmpLocalD = new Vec3();
     private readonly tmpWorldCenter = new Vec3();
+    private readonly tmpLocalCorner = new Vec3();
+    private readonly tmpWorldCorner = new Vec3();
+    private readonly tmpScreenPt = new Vec3();
 
     private readonly pointer: PointerInputState = {
         nx: 0,
@@ -224,6 +232,8 @@ export class PackPrototypeController extends Component {
     private pauseBtnLabel: Label | null = null;
     private pullBtnLabel: Label | null = null;
     private stripBtnLabel: Label | null = null;
+    private hitBoxBtnLabel: Label | null = null;
+    private hitAreaOverlayGfx: Graphics | null = null;
     private themeButtons: Array<{ bg: Graphics; label: Label }> = [];
     private viewButtons: Map<PackViewMode, Graphics> = new Map();
     private interactiveUiTargets: Array<{ node: Node; ui: UITransform }> = [];
@@ -284,7 +294,8 @@ export class PackPrototypeController extends Component {
     }
 
     onDisable(): void {
-        this.tearInteraction.endDrag(undefined, 'reset', this.motion);
+        this.tearInteraction.reset();
+        this.tearDirty = false;
     }
 
     update(dt: number): void {
@@ -409,6 +420,10 @@ export class PackPrototypeController extends Component {
                 this.tmpShadowColor.a = Math.round(255 * seqState.groundShadowAlpha);
                 this.shadowMat.setProperty('mainColor', this.tmpShadowColor);
             }
+        }
+
+        if (this.hitAreaDebugVisible) {
+            this.renderHitAreaDebugOverlay();
         }
     }
 
@@ -635,7 +650,6 @@ export class PackPrototypeController extends Component {
 
         canvas.addEventListener('pointerdown', this.onCanvasPointerDown);
         canvas.addEventListener('lostpointercapture', this.onLostPointerCapture);
-        canvas.addEventListener('click', this.onCanvasClick);
         canvas.addEventListener('keydown', this.onCanvasKeyDown);
         window.addEventListener('pointermove', this.onWindowPointerMove);
         window.addEventListener('pointerup', this.onWindowPointerUp);
@@ -649,7 +663,6 @@ export class PackPrototypeController extends Component {
         if (canvas && this.canvasListenersBound) {
             canvas.removeEventListener('pointerdown', this.onCanvasPointerDown);
             canvas.removeEventListener('lostpointercapture', this.onLostPointerCapture);
-            canvas.removeEventListener('click', this.onCanvasClick);
             canvas.removeEventListener('keydown', this.onCanvasKeyDown);
         }
         if (this.canvasListenersBound) {
@@ -666,9 +679,8 @@ export class PackPrototypeController extends Component {
         this.updatePointerFromClient(e.clientX, e.clientY);
         if (e.button !== 0) return;
         if (this.isClientPointOverUi(e.clientX, e.clientY)) return;
-        if (!this.hitTestPack(e.clientX, e.clientY)) return;
 
-        this.tearSequence.cancelAutoDemo();
+        const hit = this.hitTestPack(e.clientX, e.clientY);
         const accepted = this.tearInteraction.onPointerDown(
             {
                 pointerId: e.pointerId,
@@ -678,8 +690,10 @@ export class PackPrototypeController extends Component {
                 pointerType: e.pointerType,
             },
             this.motion,
+            hit,
         );
         if (accepted) {
+            this.tearSequence.cancelAutoDemo();
             try {
                 game.canvas?.setPointerCapture(e.pointerId);
             } catch {}
@@ -688,7 +702,9 @@ export class PackPrototypeController extends Component {
 
     private readonly onWindowPointerMove = (e: PointerEvent): void => {
         this.updatePointerFromClient(e.clientX, e.clientY);
-        if (!this.tearInteraction.isDragging()) return;
+        if (!this.tearInteraction.isDragging() && !this.tearInteraction.hasTrackedPointer(e.pointerId)) {
+            return;
+        }
         const { packWidthCss, packHeightCss } = this.getPackLayoutCssMetrics();
         const updated = this.tearInteraction.onPointerMove(
             {
@@ -710,27 +726,29 @@ export class PackPrototypeController extends Component {
     };
 
     private readonly onWindowPointerUp = (e: PointerEvent): void => {
-        if (!this.tearInteraction.isDragging()) return;
-        const ended = this.tearInteraction.endDrag(e.pointerId, 'up', this.motion, true);
+        const endHit = !this.isClientPointOverUi(e.clientX, e.clientY) && this.hitTestPack(e.clientX, e.clientY);
+        const ended = this.tearInteraction.endDrag(e.pointerId, 'up', this.motion, endHit);
+        try {
+            if (game.canvas?.hasPointerCapture?.(e.pointerId)) {
+                game.canvas.releasePointerCapture(e.pointerId);
+            }
+        } catch {}
         if (ended) {
-            this.lastDragEndMs = performance.now();
-            try {
-                if (game.canvas?.hasPointerCapture?.(e.pointerId)) {
-                    game.canvas.releasePointerCapture(e.pointerId);
-                }
-            } catch {}
+            this.tearDirty = true;
             this.refreshHintLabel();
         }
     };
 
     private readonly onWindowPointerCancel = (e: PointerEvent): void => {
         if (this.tearInteraction.endDrag(e.pointerId, 'cancel', this.motion, false)) {
+            this.tearDirty = true;
             this.refreshHintLabel();
         }
     };
 
     private readonly onLostPointerCapture = (e: PointerEvent): void => {
         if (this.tearInteraction.endDrag(e.pointerId, 'lostcapture', this.motion, false)) {
+            this.tearDirty = true;
             this.refreshHintLabel();
         }
     };
@@ -738,6 +756,7 @@ export class PackPrototypeController extends Component {
     private readonly onWindowBlur = (): void => {
         this.pointer.inside = false;
         if (this.tearInteraction.endDrag(undefined, 'blur', this.motion, false)) {
+            this.tearDirty = true;
             this.refreshHintLabel();
         }
     };
@@ -746,25 +765,12 @@ export class PackPrototypeController extends Component {
         this.pointer.inside = false;
     };
 
-    private readonly onCanvasClick = (e: MouseEvent): void => {
-        if (this.isClientPointOverUi(e.clientX, e.clientY)) return;
-        if (!this.hitTestPack(e.clientX, e.clientY)) return;
-        if (performance.now() - this.lastDragEndMs > 180) {
-            this.tearInteraction.clearSyntheticClickLatch();
-        }
-        const isKeyboard = e.detail === 0;
-        if (this.tearInteraction.onClick(isKeyboard, this.motion)) {
-            this.refreshHintLabel();
-        }
-    };
-
     private readonly onCanvasKeyDown = (e: KeyboardEvent): void => {
         if (e.repeat) return;
         if (e.key !== 'Enter' && e.key !== ' ') return;
         if (this.motion.getStageState() !== 'idle') return;
         e.preventDefault();
-        this.tearInteraction.clearSyntheticClickLatch();
-        if (this.tearInteraction.onClick(true, this.motion)) {
+        if (this.tearInteraction.onKeyboardActivate(this.motion)) {
             this.refreshHintLabel();
         }
     };
@@ -849,8 +855,9 @@ export class PackPrototypeController extends Component {
     }
 
     /**
-     * 3D ray-plane hit test matching original expanded `.grab-zone`
-     * (`styles.css:1032`: `inset: -24px -16px -8px; border-radius: 14px`) in Pack local space.
+     * Strict 3D ray-plane hit test conforming to `FIX-02`:
+     * zero extra padding (`padX = padTop = padBot = 0`), follows live 3D tilt/squeeze/position
+     * via `packView.root.worldMatrix`, and excludes torn-away empty space above the cut curve.
      */
     private hitTestPack(clientX: number, clientY: number): boolean {
         if (!this.packView || !this.mainCamera || !this.lastPackVisible || this.motion.getStageState() === 'open') {
@@ -870,32 +877,20 @@ export class PackPrototypeController extends Component {
         Vec3.transformMat4Normal(this.tmpLocalD, this.tmpRay.d, this.tmpInvWorld);
 
         if (Math.abs(this.tmpLocalD.z) < 1e-6) return false;
-        const frontZ = this.packView.dims.depth * 0.5;
-        const t = (frontZ - this.tmpLocalO.z) / this.tmpLocalD.z;
+        const t = (0 - this.tmpLocalO.z) / this.tmpLocalD.z;
         if (t <= 0) return false;
 
         const hx = this.tmpLocalO.x + this.tmpLocalD.x * t;
         const hy = this.tmpLocalO.y + this.tmpLocalD.y * t;
 
-        const padX = 16 * m.pxToWorld;
-        const padTop = 24 * m.pxToWorld;
-        const padBot = 8 * m.pxToWorld;
-        const radius = 14 * m.pxToWorld;
-
-        const halfBaseW = this.packView.dims.width * 0.5;
-        const halfBaseH = this.packView.dims.height * 0.5;
-        const minX = -halfBaseW - padX;
-        const maxX = halfBaseW + padX;
-        const minY = -halfBaseH - padBot;
-        const maxY = halfBaseH + padTop;
-        if (hx < minX || hx > maxX || hy < minY || hy > maxY) return false;
-
-        const cy = (padTop - padBot) * 0.5;
-        const halfW = (maxX - minX) * 0.5;
-        const halfH = (maxY - minY) * 0.5;
-        const qx = Math.max(0, Math.abs(hx) - (halfW - radius));
-        const qy = Math.max(0, Math.abs(hy - cy) - (halfH - radius));
-        return qx * qx + qy * qy <= radius * radius + 1e-6;
+        return isLocalPackPointHit(
+            hx,
+            hy,
+            this.packView.dims,
+            this.tearContour,
+            this.tearSequence.p.x,
+            this.tearSequence.getDirection(),
+        );
     }
 
     private getPackGrabClientBounds(): {
@@ -912,19 +907,44 @@ export class PackPrototypeController extends Component {
         const m = this.getPackLayoutCssMetrics();
         const camW = this.mainCamera.camera?.width || m.rectWidth;
         const camH = this.mainCamera.camera?.height || m.rectHeight;
+        const halfW = this.packView.dims.width * 0.5;
+        const halfH = this.packView.dims.height * 0.5;
+        const wm = this.packView.root.worldMatrix;
+
+        let minX = Number.POSITIVE_INFINITY;
+        let maxX = Number.NEGATIVE_INFINITY;
+        let minY = Number.POSITIVE_INFINITY;
+        let maxY = Number.NEGATIVE_INFINITY;
+
+        const corners: ReadonlyArray<[number, number]> = [
+            [-halfW, -halfH],
+            [halfW, -halfH],
+            [halfW, halfH],
+            [-halfW, halfH],
+        ];
+        for (let i = 0; i < corners.length; i++) {
+            this.tmpLocalCorner.set(corners[i][0], corners[i][1], 0);
+            Vec3.transformMat4(this.tmpWorldCorner, this.tmpLocalCorner, wm);
+            this.mainCamera.worldToScreen(this.tmpWorldCorner, this.tmpScreenPt);
+            const cx = m.rectLeft + (this.tmpScreenPt.x / camW) * m.rectWidth;
+            const cy = m.rectTop + (1 - this.tmpScreenPt.y / camH) * m.rectHeight;
+            if (cx < minX) minX = cx;
+            if (cx > maxX) maxX = cx;
+            if (cy < minY) minY = cy;
+            if (cy > maxY) maxY = cy;
+        }
+
         this.packView.root.getWorldPosition(this.tmpWorldCenter);
-        this.mainCamera.worldToScreen(this.tmpWorldCenter, this.tmpLocalO);
-        const centerX = m.rectLeft + (this.tmpLocalO.x / camW) * m.rectWidth;
-        const centerY = m.rectTop + (1 - this.tmpLocalO.y / camH) * m.rectHeight;
-        const w = m.packWidthCss;
-        const h = m.packHeightCss;
+        this.mainCamera.worldToScreen(this.tmpWorldCenter, this.tmpScreenPt);
+        const centerX = m.rectLeft + (this.tmpScreenPt.x / camW) * m.rectWidth;
+        const centerY = m.rectTop + (1 - this.tmpScreenPt.y / camH) * m.rectHeight;
         return {
-            left: centerX - w * 0.5,
-            right: centerX + w * 0.5,
-            top: centerY - h * 0.5,
-            bottom: centerY + h * 0.5,
-            width: w,
-            height: h,
+            left: minX,
+            right: maxX,
+            top: minY,
+            bottom: maxY,
+            width: maxX - minX,
+            height: maxY - minY,
             centerX,
             centerY,
         };
@@ -938,6 +958,14 @@ export class PackPrototypeController extends Component {
         const ctrlWidget = controls.addComponent(Widget);
         ctrlWidget.isAlignTop = ctrlWidget.isAlignBottom = ctrlWidget.isAlignLeft = ctrlWidget.isAlignRight = true;
         ctrlWidget.top = ctrlWidget.bottom = ctrlWidget.left = ctrlWidget.right = 0;
+
+        // Optional Debug hit-area polygon overlay (`FIX-02`, hidden by default)
+        const hitOverlayNode = new Node('HitAreaDebugOverlay');
+        hitOverlayNode.layer = Layers.Enum.UI_2D;
+        hitOverlayNode.parent = controls;
+        hitOverlayNode.addComponent(UITransform).setContentSize(1280, 720);
+        this.hitAreaOverlayGfx = hitOverlayNode.addComponent(Graphics);
+        hitOverlayNode.active = false;
 
         // Top-left header + live telemetry
         const topPanel = new Node('TopStatus');
@@ -1010,6 +1038,10 @@ export class PackPrototypeController extends Component {
             });
             return { bg: btn.bg, label: btn.label };
         });
+        const hitBoxBtn = this.makeButton(dock, 'HitBoxBtn', 338, row1Y, 74, 32, 'Hit: OFF', () => {
+            this.setHitAreaDebugVisible(!this.hitAreaDebugVisible);
+        });
+        this.hitBoxBtnLabel = hitBoxBtn.label;
 
         // Row 2: God Pack, Stage Light, Replay Intro, Views, Reduced Motion
         const row2Y = 24;
@@ -1143,6 +1175,96 @@ export class PackPrototypeController extends Component {
         this.refreshUiLabels();
     }
 
+    private setHitAreaDebugVisible(visible: boolean): void {
+        this.hitAreaDebugVisible = visible;
+        if (this.hitAreaOverlayGfx) {
+            this.hitAreaOverlayGfx.node.active = visible;
+            if (!visible) {
+                this.hitAreaOverlayGfx.clear();
+            } else {
+                this.renderHitAreaDebugOverlay();
+            }
+        }
+        this.refreshUiLabels();
+    }
+
+    private projectLocalToUiXY(lx: number, ly: number, uiW: number, uiH: number, camW: number, camH: number): [number, number] {
+        this.tmpLocalCorner.set(lx, ly, 0);
+        Vec3.transformMat4(this.tmpWorldCorner, this.tmpLocalCorner, this.packView!.root.worldMatrix);
+        this.mainCamera!.worldToScreen(this.tmpWorldCorner, this.tmpScreenPt);
+        const u = this.tmpScreenPt.x / camW;
+        const vBottomUp = this.tmpScreenPt.y / camH;
+        return [(u - 0.5) * uiW, (vBottomUp - 0.5) * uiH];
+    }
+
+    private renderHitAreaDebugOverlay(): void {
+        const gfx = this.hitAreaOverlayGfx;
+        if (!gfx || !this.hitAreaDebugVisible) return;
+        gfx.clear();
+        if (!this.packView || !this.mainCamera || !this.lastPackVisible || this.motion.getStageState() === 'open') {
+            return;
+        }
+        const uiTrans = this.node.getComponent(UITransform);
+        const uiW = uiTrans?.width || 1280;
+        const uiH = uiTrans?.height || 720;
+        const rect = game.canvas?.getBoundingClientRect();
+        const camW = this.mainCamera.camera?.width || rect?.width || 1280;
+        const camH = this.mainCamera.camera?.height || rect?.height || 720;
+
+        const w = this.packView.dims.width;
+        const h = this.packView.dims.height;
+        const halfW = w * 0.5;
+        const halfH = h * 0.5;
+        const p = Math.max(0, Math.min(1, this.tearSequence.p.x));
+        const dir = this.tearSequence.getDirection();
+
+        gfx.strokeColor = new Color(56, 255, 168, 230);
+        gfx.fillColor = new Color(56, 255, 168, 36);
+        gfx.lineWidth = 2.0;
+
+        const [blX, blY] = this.projectLocalToUiXY(-halfW, -halfH, uiW, uiH, camW, camH);
+        const [brX, brY] = this.projectLocalToUiXY(halfW, -halfH, uiW, uiH, camW, camH);
+        gfx.moveTo(blX, blY);
+        gfx.lineTo(brX, brY);
+
+        if (p <= 1e-3) {
+            const [trX, trY] = this.projectLocalToUiXY(halfW, halfH, uiW, uiH, camW, camH);
+            const [tlX, tlY] = this.projectLocalToUiXY(-halfW, halfH, uiW, uiH, camW, camH);
+            gfx.lineTo(trX, trY);
+            gfx.lineTo(tlX, tlY);
+        } else if (dir > 0) {
+            const [trX, trY] = this.projectLocalToUiXY(halfW, halfH, uiW, uiH, camW, camH);
+            const tipLocalX = -halfW + p * w;
+            const [tipTopX, tipTopY] = this.projectLocalToUiXY(tipLocalX, halfH, uiW, uiH, camW, camH);
+            gfx.lineTo(trX, trY);
+            gfx.lineTo(tipTopX, tipTopY);
+            const steps = 24;
+            for (let i = 0; i <= steps; i++) {
+                const u = p * (1 - i / steps);
+                const vCut = Math.max(0.015, Math.min(0.985, tearYAt(this.tearContour, u * 100) / 100));
+                const [cx, cy] = this.projectLocalToUiXY(-halfW + u * w, halfH - vCut * h, uiW, uiH, camW, camH);
+                gfx.lineTo(cx, cy);
+            }
+        } else {
+            const tipU = 1 - p;
+            const steps = 24;
+            for (let i = 0; i <= steps; i++) {
+                const u = 1 - (i / steps) * p;
+                const vCut = Math.max(0.015, Math.min(0.985, tearYAt(this.tearContour, u * 100) / 100));
+                const [cx, cy] = this.projectLocalToUiXY(-halfW + u * w, halfH - vCut * h, uiW, uiH, camW, camH);
+                gfx.lineTo(cx, cy);
+            }
+            const [tipTopX, tipTopY] = this.projectLocalToUiXY(-halfW + tipU * w, halfH, uiW, uiH, camW, camH);
+            const [tlX, tlY] = this.projectLocalToUiXY(-halfW, halfH, uiW, uiH, camW, camH);
+            gfx.lineTo(tipTopX, tipTopY);
+            gfx.lineTo(tlX, tlY);
+        }
+
+        gfx.close();
+        gfx.fill();
+        gfx.stroke();
+    }
+
     private setLightMode(mode: StageLightMode): void {
         this.lightMode = mode;
         if (this.backdropMat) {
@@ -1214,6 +1336,9 @@ export class PackPrototypeController extends Component {
         }
         if (this.stripBtnLabel) {
             this.stripBtnLabel.string = this.stripInspectMode === 'in-place' ? 'Strip: In' : 'Strip: Sep';
+        }
+        if (this.hitBoxBtnLabel) {
+            this.hitBoxBtnLabel.string = this.hitAreaDebugVisible ? 'Hit: ON' : 'Hit: OFF';
         }
 
         for (let i = 0; i < this.themeButtons.length; i++) {
@@ -1428,9 +1553,13 @@ export class PackPrototypeController extends Component {
             setDebugPanelVisible: (visible: boolean) => {
                 this.setDebugPanelVisible(visible);
             },
+            setHitAreaDebugVisible: (visible: boolean) => {
+                this.setHitAreaDebugVisible(visible);
+            },
             setOnPackOpened: (cb: (() => void) | null) => {
                 this.externalOnPackOpened = cb;
             },
+            getLastGestureRecord: () => this.tearInteraction.getLastGesture(),
             hitTestClientPoint: (clientX: number, clientY: number) => this.hitTestPack(clientX, clientY),
             getPackGrabClientBounds: () => this.getPackGrabClientBounds(),
             replayIntro: () => {

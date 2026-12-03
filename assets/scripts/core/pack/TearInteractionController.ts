@@ -1,14 +1,17 @@
 /**
- * Pure TypeScript pointer session, tear threshold, direction lock, monotonic progress,
- * 54% release auto-complete, click-to-open, contour steering, and mascot feedback controller.
+ * Pure TypeScript pointer gesture lifecycle, strict local hit-test, tear threshold,
+ * direction lock, monotonic progress, 54% release auto-complete, tap/keyboard open,
+ * contour steering, and mascot feedback controller.
  *
- * Strictly ported from `F:\proj\prism-holo-pack\src\main.js:1698-1714, 1816-1906, 2024-2132`.
+ * Strictly ported from `F:\proj\prism-holo-pack\src\main.js:1698-1714, 1816-1906, 2024-2132`
+ * with S2.2.3.1 strict gesture ownership (`FIX-01`) and zero-pad tight hit area (`FIX-02`).
  * Reuses `TearSequenceController`'s springs directly (zero duplicate tear springs).
  * Zero dependency on `cc`, `DOM`, or `window`.
  */
 
-import type { PackMotionController, PackStageState, PackTearMotionInput } from './PackMotionController';
-import { type TearContour97, type TearDirection, steerRemainingTear } from './TearGeometry';
+import type { PackDimensions } from './PackGeometry';
+import type { PackMotionController, PackTearMotionInput } from './PackMotionController';
+import { type TearContour97, type TearDirection, steerRemainingTear, tearYAt } from './TearGeometry';
 import type { TearSequenceController } from './TearSequenceController';
 
 export interface TearDragSession {
@@ -22,6 +25,31 @@ export interface TearDragSession {
     dy: number;
     steer: number;
 }
+
+export interface PointerGestureRecord {
+    pointerId: number;
+    pointerType: string;
+    hitPack: boolean;
+    sessionStarted: boolean;
+    startX: number;
+    startY: number;
+    moved: boolean;
+    canceled: boolean;
+    endedNormally: boolean;
+    clickConsumed: boolean;
+}
+
+export interface PackHitPadding {
+    padX: number;
+    padTop: number;
+    padBot: number;
+}
+
+export const STRICT_PACK_HIT_PADDING: PackHitPadding = {
+    padX: 0,
+    padTop: 0,
+    padBot: 0,
+};
 
 export interface MascotFeedbackFlags {
     tugging: boolean;
@@ -52,12 +80,56 @@ function clamp(v: number, min: number, max: number): number {
     return v < min ? min : v > max ? max : v;
 }
 
+/**
+ * Pure local-space hit predicate for the pack front/center silhouette (`FIX-02`).
+ * Strictly enforces `padX = padTop = padBot = 0` by default and excludes empty
+ * torn-away area above the 97-point cut polyline once tearing progresses.
+ */
+export function isLocalPackPointHit(
+    hx: number,
+    hy: number,
+    dims: PackDimensions,
+    contour: TearContour97 | null,
+    tearProgress: number,
+    tearDirection: TearDirection,
+    padding: PackHitPadding = STRICT_PACK_HIT_PADDING,
+): boolean {
+    const halfW = dims.width * 0.5;
+    const halfH = dims.height * 0.5;
+    const minX = -halfW - padding.padX;
+    const maxX = halfW + padding.padX;
+    const minY = -halfH - padding.padBot;
+    const maxY = halfH + padding.padTop;
+
+    if (hx < minX || hx > maxX || hy < minY || hy > maxY) {
+        return false;
+    }
+
+    const p = clamp(tearProgress, 0, 1);
+    if (contour && p > 1e-3 && dims.width > 1e-6 && dims.height > 1e-6) {
+        const u = (hx + halfW) / dims.width;
+        const v = (halfH - hy) / dims.height;
+        if (u >= 0 && u <= 1 && v >= 0 && v <= 1) {
+            const inTornX = tearDirection > 0 ? u < p : u > 1 - p;
+            if (inTornX) {
+                const vCut = clamp(tearYAt(contour, u * 100) / 100, 0.015, 0.985);
+                if (v < vCut) {
+                    return false;
+                }
+            }
+        }
+    }
+
+    return true;
+}
+
 export class TearInteractionController {
     private readonly sequence: TearSequenceController;
     private readonly rng: () => number;
 
     private dragSession: TearDragSession | null = null;
-    private didDragMove = false;
+    private readonly gestures = new Map<number, PointerGestureRecord>();
+    private lastGesture: PointerGestureRecord | null = null;
     private feedback: MascotFeedbackFlags = {
         tugging: false,
         tearing: false,
@@ -74,6 +146,19 @@ export class TearInteractionController {
         return this.dragSession ? { ...this.dragSession } : null;
     }
 
+    public hasTrackedPointer(pointerId: number): boolean {
+        return this.gestures.has(pointerId);
+    }
+
+    public getGestureRecord(pointerId: number): PointerGestureRecord | null {
+        const rec = this.gestures.get(pointerId);
+        return rec ? { ...rec } : null;
+    }
+
+    public getLastGesture(): PointerGestureRecord | null {
+        return this.lastGesture ? { ...this.lastGesture } : null;
+    }
+
     public getFeedback(): MascotFeedbackFlags {
         return { ...this.feedback };
     }
@@ -86,20 +171,87 @@ export class TearInteractionController {
         return this.dragSession?.moved ?? false;
     }
 
-    public onPointerDown(evt: PointerDownInput, motion: PackMotionController): boolean {
-        if ((evt.button ?? 0) !== 0 || this.dragSession !== null) {
+    public onPointerDown(
+        evt: PointerDownInput,
+        motion: PackMotionController,
+        hitPack = true,
+    ): boolean {
+        if ((evt.button ?? 0) !== 0) {
             return false;
         }
+
+        const pType = evt.pointerType ?? 'mouse';
+        if (this.dragSession !== null) {
+            // Secondary or concurrent pointer cannot steal/inherit active session ownership.
+            const blocked: PointerGestureRecord = {
+                pointerId: evt.pointerId,
+                pointerType: pType,
+                hitPack,
+                sessionStarted: false,
+                startX: evt.clientX,
+                startY: evt.clientY,
+                moved: false,
+                canceled: false,
+                endedNormally: false,
+                clickConsumed: false,
+            };
+            this.gestures.set(evt.pointerId, blocked);
+            return false;
+        }
+
+        if (!hitPack) {
+            const missRecord: PointerGestureRecord = {
+                pointerId: evt.pointerId,
+                pointerType: pType,
+                hitPack: false,
+                sessionStarted: false,
+                startX: evt.clientX,
+                startY: evt.clientY,
+                moved: false,
+                canceled: false,
+                endedNormally: false,
+                clickConsumed: false,
+            };
+            this.gestures.set(evt.pointerId, missRecord);
+            return false;
+        }
+
         if (motion.getStageState() === 'enter') {
             motion.interruptIntroForGrab();
         }
         if (motion.getStageState() !== 'idle') {
+            const rejected: PointerGestureRecord = {
+                pointerId: evt.pointerId,
+                pointerType: pType,
+                hitPack: true,
+                sessionStarted: false,
+                startX: evt.clientX,
+                startY: evt.clientY,
+                moved: false,
+                canceled: false,
+                endedNormally: false,
+                clickConsumed: false,
+            };
+            this.gestures.set(evt.pointerId, rejected);
             return false;
         }
 
+        const activeRecord: PointerGestureRecord = {
+            pointerId: evt.pointerId,
+            pointerType: pType,
+            hitPack: true,
+            sessionStarted: true,
+            startX: evt.clientX,
+            startY: evt.clientY,
+            moved: false,
+            canceled: false,
+            endedNormally: false,
+            clickConsumed: false,
+        };
+        this.gestures.set(evt.pointerId, activeRecord);
         this.dragSession = {
             pointerId: evt.pointerId,
-            pointerType: evt.pointerType ?? 'mouse',
+            pointerType: pType,
             x0: evt.clientX,
             y0: evt.clientY,
             p0: this.sequence.p.to,
@@ -117,15 +269,31 @@ export class TearInteractionController {
         packWidthCss: number,
         packHeightCss: number,
     ): boolean {
+        const record = this.gestures.get(evt.pointerId);
+        if (record && !record.moved) {
+            if (Math.hypot(evt.clientX - record.startX, evt.clientY - record.startY) >= 6) {
+                record.moved = true;
+            }
+        }
+
         const session = this.dragSession;
-        if (!session || evt.pointerId !== session.pointerId || motion.getStageState() !== 'idle') {
+        if (
+            !session ||
+            evt.pointerId !== session.pointerId ||
+            !record ||
+            !record.hitPack ||
+            !record.sessionStarted ||
+            record.canceled ||
+            record.endedNormally ||
+            motion.getStageState() !== 'idle'
+        ) {
             return false;
         }
 
         // Mouse primary button released silently outside focus/capture (`main.js:1842-1845`)
         const pType = evt.pointerType ?? session.pointerType;
         if (pType === 'mouse' && evt.buttons !== undefined && (evt.buttons & 1) === 0) {
-            this.endDrag(evt.pointerId, 'up', motion);
+            this.endDrag(evt.pointerId, 'up', motion, false);
             return false;
         }
 
@@ -137,6 +305,7 @@ export class TearInteractionController {
                 return false;
             }
             session.moved = true;
+            record.moved = true;
             this.sequence.p.configure(0.1, 0);
             this.feedback.tugging = true;
         }
@@ -173,70 +342,117 @@ export class TearInteractionController {
         pointerId: number | undefined,
         reason: DragEndReason,
         motion: PackMotionController,
-        allowSyntheticClickReset = true,
+        endHitPack = true,
     ): boolean {
         const session = this.dragSession;
-        if (!session) {
-            return false;
-        }
-        if (pointerId !== undefined && pointerId !== session.pointerId) {
-            return false;
-        }
 
-        const wasMoved = session.moved;
-        this.didDragMove = reason === 'up' && allowSyntheticClickReset ? wasMoved : false;
-        this.dragSession = null;
-
-        if (!wasMoved || motion.getStageState() !== 'idle') {
-            if (!wasMoved && reason !== 'up') {
-                this.didDragMove = false;
+        if (pointerId !== undefined && (!session || session.pointerId !== pointerId)) {
+            const nonSession = this.gestures.get(pointerId);
+            if (nonSession) {
+                nonSession.canceled = reason !== 'up';
+                nonSession.endedNormally = reason === 'up';
+                this.lastGesture = { ...nonSession };
+                this.gestures.delete(pointerId);
+            }
+            if (reason === 'blur' || reason === 'reset') {
+                this.cancelAllNonSessionGestures();
             }
             return false;
         }
 
-        if (reason !== 'blur' && reason !== 'reset' && this.sequence.p.to > 0.54) {
-            this.autoCompleteTear(0.18);
-            return true;
+        if (!session) {
+            if (reason === 'blur' || reason === 'reset') {
+                this.cancelAllNonSessionGestures();
+            }
+            return false;
         }
 
+        const targetId = session.pointerId;
+        const record = this.gestures.get(targetId) ?? {
+            pointerId: targetId,
+            pointerType: session.pointerType,
+            hitPack: true,
+            sessionStarted: true,
+            startX: session.x0,
+            startY: session.y0,
+            moved: session.moved,
+            canceled: false,
+            endedNormally: false,
+            clickConsumed: false,
+        };
+        const wasMoved = session.moved || record.moved;
+        this.dragSession = null;
+        this.gestures.delete(targetId);
+
         if (reason === 'reset') {
+            record.canceled = true;
+            record.endedNormally = false;
+            record.clickConsumed = true;
+            this.lastGesture = { ...record };
+            this.cancelAllNonSessionGestures();
             this.clearFeedback();
             return true;
         }
 
-        if (reason === 'blur' && this.sequence.p.to > 0.54) {
-            this.autoCompleteTear(0.18);
+        if (reason === 'cancel' || reason === 'lostcapture' || reason === 'blur') {
+            record.canceled = true;
+            record.endedNormally = false;
+            record.clickConsumed = true;
+            this.lastGesture = { ...record };
+            if (reason === 'blur') {
+                this.cancelAllNonSessionGestures();
+            }
+            if (!wasMoved || motion.getStageState() !== 'idle') {
+                return false;
+            }
+            if (this.sequence.p.to > 0.54) {
+                this.autoCompleteTear(0.18);
+                return true;
+            }
+            this.settleAfterPartialTear();
             return true;
         }
 
-        this.feedback.tearing = false;
-        this.feedback.wincing = false;
-        this.feedback.tugging = false;
-        this.feedback.autoCompleting = false;
-        this.sequence.zAngle.to = 3 + this.sequence.p.to * 10;
-        this.sequence.xAngle.to = -this.sequence.p.to * 14;
-        return true;
-    }
+        // reason === 'up'
+        record.endedNormally = true;
 
-    /** Clears pending synthetic click latch when pointerup landed outside target bounds. */
-    public clearSyntheticClickLatch(): void {
-        this.didDragMove = false;
-    }
+        if (wasMoved) {
+            record.clickConsumed = true;
+            this.lastGesture = { ...record };
+            if (motion.getStageState() !== 'idle') {
+                return false;
+            }
+            if (this.sequence.p.to > 0.54) {
+                this.autoCompleteTear(0.18);
+                return true;
+            }
+            this.settleAfterPartialTear();
+            return true;
+        }
 
-    public onClick(isKeyboard: boolean, motion: PackMotionController): boolean {
-        if (this.didDragMove && !isKeyboard) {
-            this.didDragMove = false;
+        const eligibleTap =
+            endHitPack &&
+            record.hitPack &&
+            record.sessionStarted &&
+            !record.canceled &&
+            !record.clickConsumed &&
+            motion.getStageState() === 'idle';
+        record.clickConsumed = true;
+        this.lastGesture = { ...record };
+
+        if (!eligibleTap) {
             return false;
         }
+
+        return this.triggerAutoOpen(motion);
+    }
+
+    /** Dedicated keyboard (`Enter` / `Space`) activation path; never bypassed by mouse events. */
+    public onKeyboardActivate(motion: PackMotionController): boolean {
         if (this.dragSession !== null || motion.getStageState() !== 'idle') {
             return false;
         }
-        if (!this.sequence.p.to) {
-            this.sequence.setDirection(this.rng() < 0.5 ? -1 : 1);
-        }
-        this.activateTearingFeedback();
-        this.autoCompleteTear(this.sequence.p.to > 0 ? 0.18 : 0.52);
-        return true;
+        return this.triggerAutoOpen(motion);
     }
 
     public checkAutoBurst(
@@ -249,6 +465,7 @@ export class TearInteractionController {
         }
         if (this.sequence.p.x > 0.985 && this.sequence.p.to >= 1) {
             this.dragSession = null;
+            this.gestures.clear();
             motion.setStageOpen();
             return this.sequence.triggerFinish(reducedMotion, viewportHeightCss);
         }
@@ -271,8 +488,36 @@ export class TearInteractionController {
 
     public reset(): void {
         this.dragSession = null;
-        this.didDragMove = false;
+        this.gestures.clear();
+        this.lastGesture = null;
         this.clearFeedback();
+    }
+
+    private triggerAutoOpen(motion: PackMotionController): boolean {
+        if (motion.getStageState() !== 'idle') {
+            return false;
+        }
+        if (!this.sequence.p.to) {
+            this.sequence.setDirection(this.rng() < 0.5 ? -1 : 1);
+        }
+        this.activateTearingFeedback();
+        this.autoCompleteTear(this.sequence.p.to > 0 ? 0.18 : 0.52);
+        return true;
+    }
+
+    private cancelAllNonSessionGestures(): void {
+        for (const rec of this.gestures.values()) {
+            rec.canceled = true;
+            rec.clickConsumed = true;
+            this.lastGesture = { ...rec };
+        }
+        this.gestures.clear();
+    }
+
+    private settleAfterPartialTear(): void {
+        this.clearFeedback();
+        this.sequence.zAngle.to = 3 + this.sequence.p.to * 10;
+        this.sequence.xAngle.to = -this.sequence.p.to * 14;
     }
 
     private activateTearingFeedback(): void {

@@ -19,7 +19,10 @@ const {
 } = await import('../../assets/scripts/core/pack/TearGeometry.ts');
 const { buildTearStripSlice } = await import('../../assets/scripts/core/pack/TearMeshBuilder.ts');
 const { TearSequenceController } = await import('../../assets/scripts/core/pack/TearSequenceController.ts');
-const { TearInteractionController } = await import('../../assets/scripts/core/pack/TearInteractionController.ts');
+const {
+    TearInteractionController,
+    isLocalPackPointHit,
+} = await import('../../assets/scripts/core/pack/TearInteractionController.ts');
 
 function mulberry32(seed) {
     let a = seed >>> 0;
@@ -135,8 +138,8 @@ function createHarness(seed = 123) {
             assert.equal(h.interaction.getFeedback().tearing, false);
             assert.equal(h.interaction.getFeedback().wincing, false);
         }
-        // Synthetic click right after drag must be suppressed!
-        assert.equal(h.interaction.onClick(false, h.motion), false);
+        // Releasing partial drag must NOT double-trigger tap-open
+        assert.equal(h.interaction.endDrag(1, 'up', h.motion, true), false);
     };
 
     testRelease(0.53, false);
@@ -144,17 +147,19 @@ function createHarness(seed = 123) {
     testRelease(0.540001, true);
     testRelease(0.55, true);
 
-    // Direct click intact pack -> random direction + response 0.52
+    // Direct tap intact pack (pointerdown hit -> pointerup hit, no move) -> random direction + response 0.52
     const hIntact = createHarness(11);
-    assert.equal(hIntact.interaction.onClick(false, hIntact.motion), true);
+    assert.equal(hIntact.interaction.onPointerDown({ pointerId: 1, clientX: 500, clientY: 300 }, hIntact.motion, true), true);
+    assert.equal(hIntact.interaction.endDrag(1, 'up', hIntact.motion, true), true);
     assert.equal(hIntact.sequence.p.to, 1);
     assert.ok(Math.abs(hIntact.sequence.p.k - Math.pow((2 * Math.PI) / 0.52, 2)) < 1e-3);
 
-    // Partial tear click -> keeps original direction + response 0.18
+    // Partial tear tap -> keeps original direction + response 0.18
     const hPartial = createHarness(12);
     hPartial.sequence.setDirection(-1);
     hPartial.sequence.p.to = 0.3;
-    assert.equal(hPartial.interaction.onClick(false, hPartial.motion), true);
+    assert.equal(hPartial.interaction.onPointerDown({ pointerId: 1, clientX: 500, clientY: 300 }, hPartial.motion, true), true);
+    assert.equal(hPartial.interaction.endDrag(1, 'up', hPartial.motion, true), true);
     assert.equal(hPartial.sequence.getDirection(), -1);
     assert.ok(Math.abs(hPartial.sequence.p.k - Math.pow((2 * Math.PI) / 0.18, 2)) < 1e-3);
 
@@ -196,24 +201,35 @@ function createHarness(seed = 123) {
     assert.equal(h.interaction.onPointerMove({ pointerId: 10, clientX: 560, clientY: 300, buttons: 0, pointerType: 'mouse' }, h.motion, h.contour, PACK_W_CSS, PACK_H_CSS), false);
     assert.equal(h.interaction.isDragging(), false);
 
-    // Cancel / lostpointercapture / blur do NOT trigger synthetic click
+    // Cancel / lostpointercapture / blur do NOT create click eligibility
+    const pBeforeCancel = h.sequence.p.to;
     for (const reason of ['cancel', 'lostcapture', 'blur']) {
-        h.interaction.onPointerDown({ pointerId: 20, clientX: 500, clientY: 300 }, h.motion);
-        h.interaction.endDrag(reason === 'blur' ? undefined : 20, reason, h.motion);
+        assert.equal(h.interaction.onPointerDown({ pointerId: 20, clientX: 500, clientY: 300 }, h.motion, true), true);
+        assert.equal(h.interaction.endDrag(reason === 'blur' ? undefined : 20, reason, h.motion, true), false);
         assert.equal(h.interaction.isDragging(), false);
         assert.equal(h.interaction.getDragSession(), null);
+        assert.equal(h.sequence.p.to, pBeforeCancel);
+        // Late pointerup after cancel/lostcapture/blur cannot trigger tap-open
+        assert.equal(h.interaction.endDrag(20, 'up', h.motion, true), false);
+        assert.equal(h.sequence.p.to, pBeforeCancel);
     }
 
-    // Open state blocks all pointerdown and clicks
+    // Open state blocks all pointerdown and keyboard
     h.motion.setStageOpen();
-    assert.equal(h.interaction.onPointerDown({ pointerId: 30, clientX: 500, clientY: 300 }, h.motion), false);
-    assert.equal(h.interaction.onClick(false, h.motion), false);
+    assert.equal(h.interaction.onPointerDown({ pointerId: 30, clientX: 500, clientY: 300 }, h.motion, true), false);
+    assert.equal(h.interaction.onKeyboardActivate(h.motion), false);
 
-    // Reset restores clean interactive session
+    // Reset restores clean interactive session & keyboard works once
     h.interaction.reset();
     h.sequence.reset();
     h.motion.triggerIntro(true);
-    assert.equal(h.interaction.onPointerDown({ pointerId: 31, clientX: 500, clientY: 300 }, h.motion), true);
+    assert.equal(h.interaction.onPointerDown({ pointerId: 31, clientX: 500, clientY: 300 }, h.motion, true), true);
+    assert.equal(h.interaction.endDrag(31, 'up', h.motion, true), true);
+    assert.equal(h.sequence.p.to, 1);
+
+    const hKey = createHarness(21);
+    assert.equal(hKey.interaction.onKeyboardActivate(hKey.motion), true);
+    assert.equal(hKey.sequence.p.to, 1);
 }
 
 // 5. verticalTug formula, squeezeSpring, dragDamp, reducedMotion, and local slice cache reuse under steering
@@ -263,6 +279,66 @@ function createHarness(seed = 123) {
     assert.equal(aheadSlice.rebuild, true, 'Slice in steered ahead region must invalidate cleanly');
     const slTest = buildTearStripSlice(contour, 0.50, 1, 0, 1 / 12, dims, { seamOverlap: 0.0025 });
     assert.ok(slTest.front.indices.length > 0 && slTest.lining.indices.length > 0);
+}
+
+// 6. FIX-01 & FIX-02: Strict gesture ownership + zero-padding tight hit test & torn-away exclusion
+{
+    const h = createHarness(50);
+    // Rule 2 & 3 & 4: pointerdown outside pack (hitPack=false) -> moves inside -> up inside: NEVER tears or opens!
+    assert.equal(h.interaction.onPointerDown({ pointerId: 100, clientX: 100, clientY: 300 }, h.motion, false), false);
+    assert.equal(h.interaction.isDragging(), false);
+    assert.equal(h.interaction.hasTrackedPointer(100), true);
+    assert.equal(h.interaction.onPointerMove({ pointerId: 100, clientX: 500, clientY: 300, buttons: 1 }, h.motion, h.contour, PACK_W_CSS, PACK_H_CSS), false);
+    assert.equal(h.interaction.endDrag(100, 'up', h.motion, true), false);
+    assert.equal(h.sequence.p.to, 0);
+    assert.equal(h.interaction.getFeedback().tearing, false);
+    assert.equal(h.interaction.getFeedback().autoCompleting, false);
+    assert.equal(h.interaction.hasTrackedPointer(100), false);
+    const recMiss = h.interaction.getLastGesture();
+    assert.equal(recMiss.hitPack, false);
+    assert.equal(recMiss.sessionStarted, false);
+    assert.equal(recMiss.clickConsumed, false);
+
+    // Rule 9: First finger active -> second finger touches, first finishes/resets -> second finger release never opens
+    assert.equal(h.interaction.onPointerDown({ pointerId: 1, clientX: 400, clientY: 300, pointerType: 'touch' }, h.motion, true), true);
+    assert.equal(h.interaction.onPointerDown({ pointerId: 2, clientX: 420, clientY: 300, pointerType: 'touch' }, h.motion, true), false);
+    assert.equal(h.interaction.onPointerMove({ pointerId: 2, clientX: 520, clientY: 300, pointerType: 'touch' }, h.motion, h.contour, PACK_W_CSS, PACK_H_CSS), false);
+    assert.equal(h.sequence.p.to, 0);
+    h.interaction.endDrag(1, 'up', h.motion, false); // first finger lifted off-pack (unmoved -> no open)
+    assert.equal(h.sequence.p.to, 0);
+    assert.equal(h.interaction.endDrag(2, 'up', h.motion, true), false, 'Second finger must NEVER inherit tap eligibility');
+    assert.equal(h.sequence.p.to, 0);
+
+    // Rule 10: Reset clears old pointerId; late move/up from pre-reset pointerId cannot affect new pack
+    h.interaction.onPointerDown({ pointerId: 77, clientX: 400, clientY: 300 }, h.motion, true);
+    h.interaction.reset();
+    h.sequence.reset();
+    assert.equal(h.interaction.onPointerMove({ pointerId: 77, clientX: 600, clientY: 300, buttons: 1 }, h.motion, h.contour, PACK_W_CSS, PACK_H_CSS), false);
+    assert.equal(h.interaction.endDrag(77, 'up', h.motion, true), false);
+    assert.equal(h.sequence.p.to, 0);
+
+    // FIX-02: Strict padX=padTop=padBot=0 and torn-away cut exclusion
+    const contour = generateTearLine(mulberry32(99));
+    const halfW = dims.width * 0.5;
+    const halfH = dims.height * 0.5;
+    assert.equal(isLocalPackPointHit(0, 0, dims, contour, 0, 1), true);
+    assert.equal(isLocalPackPointHit(halfW - 1e-4, halfH - 1e-4, dims, contour, 0, 1), true);
+    assert.equal(isLocalPackPointHit(-halfW - 0.001, 0, dims, contour, 0, 1), false, 'Outside left edge rejected');
+    assert.equal(isLocalPackPointHit(halfW + 0.001, 0, dims, contour, 0, 1), false, 'Outside right edge rejected');
+    assert.equal(isLocalPackPointHit(0, halfH + 0.001, dims, contour, 0, 1), false, 'Outside top edge rejected');
+    assert.equal(isLocalPackPointHit(0, -halfH - 0.001, dims, contour, 0, 1), false, 'Outside bottom edge rejected');
+
+    // Partially torn LTR p=0.6: top-left empty torn zone (u=0.2, v=0.03) is rejected, body below cut (v=0.5) & untorn top-right (u=0.8, v=0.03) accepted
+    const tornLeftX = -halfW + 0.2 * dims.width;
+    const tornTopY = halfH - 0.03 * dims.height;
+    assert.equal(isLocalPackPointHit(tornLeftX, tornTopY, dims, contour, 0.6, 1), false, 'LTR torn-away top-left empty area rejected');
+    assert.equal(isLocalPackPointHit(tornLeftX, 0, dims, contour, 0.6, 1), true, 'LTR remaining bag body accepted');
+    assert.equal(isLocalPackPointHit(-halfW + 0.8 * dims.width, tornTopY, dims, contour, 0.6, 1), true, 'LTR untorn top-right accepted');
+
+    // Partially torn RTL p=0.6: torn-away span is u > 0.4 -> (u=0.8, v=0.03) rejected, (u=0.2, v=0.03) accepted
+    const tornRightX = -halfW + 0.8 * dims.width;
+    assert.equal(isLocalPackPointHit(tornRightX, tornTopY, dims, contour, 0.6, -1), false, 'RTL torn-away top-right empty area rejected');
+    assert.equal(isLocalPackPointHit(tornLeftX, tornTopY, dims, contour, 0.6, -1), true, 'RTL untorn top-left accepted');
 }
 
 console.log('tear-interaction.test.mjs: ALL TESTS PASSED');

@@ -142,6 +142,18 @@ export class TearSequenceController {
         this.paused = paused;
     }
 
+    public cancelAutoDemo(): void {
+        this.autoDemoMode = 'none';
+        this.paused = false;
+    }
+
+    /** Applies idle partial-tear strip nudge (`main.js:2045`: `tearState.zAngle.v += 115`). */
+    public applyIdleNudgeKick(kickDeg: number): void {
+        if (kickDeg !== 0) {
+            this.zAngle.v += kickDeg;
+        }
+    }
+
     public getIsPulling(): boolean {
         return this.isPulling;
     }

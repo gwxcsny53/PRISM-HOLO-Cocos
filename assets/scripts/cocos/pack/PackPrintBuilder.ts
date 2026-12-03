@@ -407,4 +407,88 @@ export class PackPrintBuilder {
 
         return canvasToTexture(canvas);
     }
+
+    /**
+     * One-time composite `rig-ouch` overlay texture (`main.js:294-306`) matching 100x100 mascot-slot UVs:
+     * squeezed `> <` eyes + wavy shocked mouth.
+     */
+    public static buildOuchTexture(
+        rig: {
+            eyeLeft: { x: number; y: number; size: number };
+            eyeRight: { x: number; y: number; size: number };
+            mouth: { x: number; y: number; width: number };
+        },
+    ): Texture2D {
+        const w = 512;
+        const h = 512;
+        const [canvas, ctx] = createCanvas(w, h);
+        ctx.clearRect(0, 0, w, h);
+
+        const sPx = w / 100;
+        const lx = rig.eyeLeft.x + rig.eyeLeft.size * 0.5;
+        const ly = rig.eyeLeft.y + rig.eyeLeft.size * 0.55;
+        const rx = rig.eyeRight.x + rig.eyeRight.size * 0.5;
+        const ry = rig.eyeRight.y + rig.eyeRight.size * 0.55;
+        const mx = rig.mouth.x + rig.mouth.width * 0.5;
+        const my = rig.mouth.y + 2.2;
+        const s = rig.eyeLeft.size * 0.46;
+
+        ctx.strokeStyle = '#1b1417';
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+
+        ctx.lineWidth = 2.5 * sPx;
+        ctx.beginPath();
+        ctx.moveTo((lx - s) * sPx, (ly - s * 0.75) * sPx);
+        ctx.lineTo((lx + s * 0.85) * sPx, ly * sPx);
+        ctx.lineTo((lx - s) * sPx, (ly + s * 0.75) * sPx);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo((rx + s) * sPx, (ry - s * 0.75) * sPx);
+        ctx.lineTo((rx - s * 0.85) * sPx, ry * sPx);
+        ctx.lineTo((rx + s) * sPx, (ry + s * 0.75) * sPx);
+        ctx.stroke();
+
+        ctx.lineWidth = 2.2 * sPx;
+        ctx.beginPath();
+        ctx.moveTo((mx - 4.6) * sPx, (my + 1.2) * sPx);
+        ctx.quadraticCurveTo((mx - 2.3) * sPx, (my - 1.6) * sPx, mx * sPx, (my + 1.2) * sPx);
+        ctx.quadraticCurveTo((mx + 2.3) * sPx, (my + 4.0) * sPx, (mx + 4.6) * sPx, (my + 1.2) * sPx);
+        ctx.stroke();
+
+        return canvasToTexture(canvas);
+    }
+
+    /**
+     * One-time cyan sweat teardrop texture matching `main.js:307-310` (`viewBox="0 0 20 28"`).
+     */
+    public static buildSweatTexture(): Texture2D {
+        const w = 100;
+        const h = 140;
+        const [canvas, ctx] = createCanvas(w, h);
+        ctx.clearRect(0, 0, w, h);
+
+        const sx = w / 20;
+        const sy = h / 28;
+        ctx.beginPath();
+        ctx.moveTo(10 * sx, 1 * sy);
+        ctx.bezierCurveTo(10 * sx, 1 * sy, 18 * sx, 12 * sy, 18 * sx, 18.5 * sy);
+        ctx.arc(10 * sx, 18.5 * sy, 8 * sx, 0, Math.PI, false);
+        ctx.bezierCurveTo(2 * sx, 12 * sy, 10 * sx, 1 * sy, 10 * sx, 1 * sy);
+        ctx.closePath();
+
+        ctx.fillStyle = '#5ce1ff';
+        ctx.fill();
+        ctx.lineWidth = 1.4 * sx;
+        ctx.strokeStyle = '#1b6ca8';
+        ctx.stroke();
+
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
+        ctx.beginPath();
+        ctx.ellipse(7.2 * sx, 17 * sy, 2 * sx, 3.2 * sy, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        return canvasToTexture(canvas);
+    }
 }

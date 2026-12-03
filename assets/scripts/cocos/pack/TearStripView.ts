@@ -2,6 +2,7 @@ import { EffectAsset, Material, Node, Quat, Texture2D, Vec3, Vec4 } from 'cc';
 import type { PackDimensions } from '../../core/pack/PackGeometry';
 import type { TearCurlFrameState, TearSliceCount } from '../../core/pack/TearCurlController';
 import type { TearContour97, TearDirection } from '../../core/pack/TearGeometry';
+import { shouldRebuildTearSlice } from '../../core/pack/TearGeometry';
 import { buildTearStripSlice } from '../../core/pack/TearMeshBuilder';
 import type { TearSequenceFrameState } from '../../core/pack/TearSequenceController';
 import { DynamicPackMesh } from './DynamicPackMesh';
@@ -17,9 +18,11 @@ interface SliceSlot {
     liningMat: Material;
     lipMat: Material;
     locked: boolean;
+    valid: boolean;
     loU: number;
     hiU: number;
-    contourRevision: number;
+    localVertRevision: number;
+    globalRevision: number;
     direction: TearDirection;
     sliceCount: TearSliceCount;
     visible: boolean;
@@ -59,7 +62,7 @@ export class TearStripView {
     private detachedForFlight = false;
 
     private lastContour: TearContour97 | null = null;
-    private lastContourRevision = -1;
+    private lastGlobalRevision = -1;
     private lastProgress = -1;
     private lastDirection: TearDirection = 1;
     private lastSliceCount: TearSliceCount = 12;
@@ -123,9 +126,11 @@ export class TearStripView {
                 liningMat,
                 lipMat,
                 locked: false,
+                valid: false,
                 loU: 0,
                 hiU: 0,
-                contourRevision: -1,
+                localVertRevision: -1,
+                globalRevision: -1,
                 direction: 1,
                 sliceCount: 12,
                 visible: false,
@@ -171,8 +176,11 @@ export class TearStripView {
     public invalidateCache(): void {
         for (let i = 0; i < this.slots.length; i++) {
             this.slots[i].locked = false;
-            this.slots[i].contourRevision = -1;
+            this.slots[i].valid = false;
+            this.slots[i].localVertRevision = -1;
+            this.slots[i].globalRevision = -1;
         }
+        this.lastGlobalRevision = -1;
         this.lastProgress = -1;
     }
 
@@ -233,13 +241,18 @@ export class TearStripView {
             this.stripRoot.setRotation(this.tmpQuat);
         }
 
-        const contourChanged =
+        const globalChanged =
             contour !== this.lastContour ||
-            contour.revision !== this.lastContourRevision ||
+            contour.globalRevision !== this.lastGlobalRevision ||
             curlState.direction !== this.lastDirection ||
             curlState.sliceCount !== this.lastSliceCount;
 
-        const progressChanged = Math.abs(curlState.progress - this.lastProgress) > 1e-7;
+        if (globalChanged) {
+            for (let i = 0; i < this.slots.length; i++) {
+                this.slots[i].valid = false;
+                this.slots[i].locked = false;
+            }
+        }
 
         let cpuGeomMs = 0;
         let gpuUploadMs = 0;
@@ -254,6 +267,7 @@ export class TearStripView {
             if (i >= curlState.sliceCount) {
                 slot.visible = false;
                 slot.locked = false;
+                slot.valid = false;
                 slot.root.active = false;
                 continue;
             }
@@ -262,6 +276,7 @@ export class TearStripView {
             if (!pose.visible || !seqState.stripVisible) {
                 slot.visible = false;
                 slot.locked = false;
+                slot.valid = false;
                 slot.root.active = false;
                 continue;
             }
@@ -285,21 +300,18 @@ export class TearStripView {
             this.tmpLiningMode.set(1, glintX, pose.backShade, 0);
             slot.liningMat.setProperty('modeParams', this.tmpLiningMode);
 
-            const canReuseLocked =
-                !contourChanged &&
-                slot.locked &&
-                Math.abs(slot.loU - pose.loU) < 1e-6 &&
-                Math.abs(slot.hiU - pose.hiU) < 1e-6;
+            const decision = shouldRebuildTearSlice(
+                slot,
+                contour,
+                pose.loU,
+                pose.hiU,
+                curlState.tipU,
+                curlState.direction,
+                curlState.sliceCount,
+                0.0025,
+            );
 
-            const needsRebuild =
-                !canReuseLocked &&
-                (contourChanged ||
-                    progressChanged ||
-                    slot.contourRevision !== contour.revision ||
-                    Math.abs(slot.loU - pose.loU) >= 1e-6 ||
-                    Math.abs(slot.hiU - pose.hiU) >= 1e-6);
-
-            if (needsRebuild) {
+            if (decision.rebuild) {
                 const tCpu0 = performance.now();
                 const sliceBundle = buildTearStripSlice(
                     contour,
@@ -327,9 +339,11 @@ export class TearStripView {
 
                 slot.loU = pose.loU;
                 slot.hiU = pose.hiU;
-                slot.contourRevision = contour.revision;
+                slot.localVertRevision = decision.localRev;
+                slot.globalRevision = contour.globalRevision;
                 slot.direction = curlState.direction;
                 slot.sliceCount = curlState.sliceCount;
+                slot.valid = true;
                 slot.locked = pose.locked;
             } else if (pose.locked) {
                 slot.locked = true;
@@ -350,7 +364,7 @@ export class TearStripView {
         }
 
         this.lastContour = contour;
-        this.lastContourRevision = contour.revision;
+        this.lastGlobalRevision = contour.globalRevision;
         this.lastProgress = curlState.progress;
         this.lastDirection = curlState.direction;
         this.lastSliceCount = curlState.sliceCount;

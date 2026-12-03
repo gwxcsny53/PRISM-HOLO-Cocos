@@ -27,6 +27,8 @@ export interface TearContour97 {
     vertices: TearVertex[];
     curlTightness: number;
     revision: number;
+    globalRevision: number;
+    vertexRevisions: number[];
 }
 
 export interface CutPolylineSample {
@@ -95,7 +97,8 @@ export function generateTearLine(rng: () => number = Math.random): TearContour97
         vertices[i] = vert;
     }
 
-    return { vertices, curlTightness, revision: 1 };
+    const vertexRevisions = new Array<number>(TEAR_VERTEX_COUNT).fill(1);
+    return { vertices, curlTightness, revision: 1, globalRevision: 1, vertexRevisions };
 }
 
 /**
@@ -112,8 +115,8 @@ export function tearYAt(contour: TearContour97, xPercent: number): number {
 
 /**
  * Bends only the un-torn vertices ahead of `pivotIdx`, leaving `pivotIdx` and all
- * passed vertices untouched (`main.js:515-521`). Increments `contour.revision`
- * so view caches detect in-place steering updates reliably.
+ * passed vertices untouched (`main.js:515-521`). Increments `contour.revision` and updates
+ * `vertexRevisions[i]` ONLY for mutated vertices so already-locked slices stay cached.
  */
 export function steerRemainingTear(
     contour: TearContour97,
@@ -124,11 +127,81 @@ export function steerRemainingTear(
     const p = clamp(progress, 0, 1);
     const pivotIdx = clamp(Math.round((dir > 0 ? p : 1 - p) * TEAR_SEGMENTS), 0, TEAR_SEGMENTS);
     const pivotBend = contour.vertices[pivotIdx].bendOffset;
+    contour.revision += 1;
     for (let i = pivotIdx + dir; i >= 0 && i <= TEAR_SEGMENTS; i += dir) {
         const dist = (Math.abs(i - pivotIdx) * 100) / TEAR_SEGMENTS;
         applyVertexBend(contour.vertices[i], pivotBend + steerSlope * dist);
+        contour.vertexRevisions[i] = contour.revision;
     }
-    contour.revision += 1;
+}
+
+/**
+ * Returns the maximum vertex revision within `[uMin, uMax]` (expanded by 1 index on each end
+ * to cover `xPercent` jitter `±0.28%` and linear interpolation across adjacent vertices).
+ */
+export function getMaxVertexRevisionInRange(
+    contour: TearContour97,
+    uMin: number,
+    uMax: number,
+): number {
+    const lo = clamp(Math.min(uMin, uMax), 0, 1);
+    const hi = clamp(Math.max(uMin, uMax), 0, 1);
+    const iLo = Math.max(0, Math.floor(lo * TEAR_SEGMENTS) - 1);
+    const iHi = Math.min(TEAR_SEGMENTS, Math.ceil(hi * TEAR_SEGMENTS) + 1);
+    let maxRev = contour.globalRevision;
+    for (let i = iLo; i <= iHi; i++) {
+        const r = contour.vertexRevisions[i];
+        if (r > maxRev) maxRev = r;
+    }
+    return maxRev;
+}
+
+export interface TearSliceCacheState {
+    valid: boolean;
+    locked: boolean;
+    loU: number;
+    hiU: number;
+    localVertRevision: number;
+    globalRevision: number;
+    direction: TearDirection;
+    sliceCount: number;
+}
+
+/**
+ * Pure cache-hit predicate for segmented tear strips (INT-08).
+ * Distinguishes global invalidations (new contour, direction, sliceCount, rewind)
+ * from local `steerRemainingTear` updates so locked slices outside the modified
+ * range do not rebuild on every pointer move.
+ */
+export function shouldRebuildTearSlice(
+    cache: TearSliceCacheState,
+    contour: TearContour97,
+    poseLoU: number,
+    poseHiU: number,
+    tipU: number,
+    direction: TearDirection,
+    sliceCount: number,
+    seamOverlap = 0.0025,
+): { rebuild: boolean; localRev: number } {
+    const atTipLeft = direction < 0 && Math.abs(poseLoU - tipU) < 1e-6;
+    const atTipRight = direction > 0 && Math.abs(poseHiU - tipU) < 1e-6;
+    const spanLo = atTipLeft ? poseLoU : Math.max(0, poseLoU - seamOverlap);
+    const spanHi = atTipRight ? poseHiU : Math.min(1, poseHiU + seamOverlap);
+    const localRev = getMaxVertexRevisionInRange(contour, spanLo, spanHi);
+
+    if (
+        !cache.valid ||
+        cache.globalRevision !== contour.globalRevision ||
+        cache.direction !== direction ||
+        cache.sliceCount !== sliceCount ||
+        cache.localVertRevision !== localRev ||
+        Math.abs(cache.loU - poseLoU) >= 1e-6 ||
+        Math.abs(cache.hiU - poseHiU) >= 1e-6
+    ) {
+        return { rebuild: true, localRev };
+    }
+
+    return { rebuild: false, localRev };
 }
 
 /**
@@ -138,6 +211,8 @@ export function cloneTearContour(contour: TearContour97): TearContour97 {
     return {
         curlTightness: contour.curlTightness,
         revision: contour.revision,
+        globalRevision: contour.globalRevision,
+        vertexRevisions: contour.vertexRevisions.slice(),
         vertices: contour.vertices.map((v) => ({ ...v })),
     };
 }

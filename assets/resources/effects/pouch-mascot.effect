@@ -20,12 +20,16 @@ CCEffect %{
         mainTexture:  { value: white }
         eyeTexture:   { value: white }
         mouthTexture: { value: white }
+        ouchTexture:  { value: white }
+        sweatTexture: { value: white }
         tintColor:    { value: [1.0, 1.0, 1.0, 1.0] }
         hueParams:    { value: [0.0, 0.42, 0.04, 0.0] }
         eyeLeftRect:  { value: [0.375, 0.455, 0.074, 0.08732] }
         eyeRightRect: { value: [0.545, 0.445, 0.074, 0.08732] }
         mouthRect:    { value: [0.462, 0.525, 0.072, 0.036] }
+        sweatRect:    { value: [0.630, 0.340, 0.062, 0.0868] }
         exprParams:   { value: [0.0, 0.0, 1.0, 0.0] }
+        winceParams:  { value: [0.0, 0.0, 0.0, 0.0] }
 }%
 
 CCProgram mascot-vs %{
@@ -58,6 +62,8 @@ CCProgram mascot-fs %{
   uniform sampler2D mainTexture;
   uniform sampler2D eyeTexture;
   uniform sampler2D mouthTexture;
+  uniform sampler2D ouchTexture;
+  uniform sampler2D sweatTexture;
 
   uniform MascotUniforms {
     vec4 tintColor;
@@ -65,7 +71,9 @@ CCProgram mascot-fs %{
     vec4 eyeLeftRect;  // x, y, w, h in mascot-slot UV
     vec4 eyeRightRect; // x, y, w, h in mascot-slot UV
     vec4 mouthRect;    // x, y, w, h in mascot-slot UV
+    vec4 sweatRect;    // x, y, w, h in mascot-slot UV
     vec4 exprParams;   // x: pupilUvX, y: pupilUvY, z: eyeScaleY, w: unused
+    vec4 winceParams;  // x: ouchOpacity, y: sweatOpacity, z: sweatOffsetY, w: ouchScaleBlend
   };
 
   // Rodrigues RGB rotation matching CSS filter: hue-rotate(deg)
@@ -113,18 +121,49 @@ CCProgram mascot-fs %{
     body.rgb = clamp(hueRotate(body.rgb, hueParams.x), 0.0, 1.0);
     col = alphaOver(col, body);
 
-    // 3. Left eye (pupil follow + blink scale, original color without hue shift)
-    vec4 eyeL = sampleEye(eyeLeftRect, v_uv, exprParams.xy, exprParams.z);
+    // Normal eye/mouth visibility & vertical squish transition (`styles.css:928-932`)
+    float ouchAlpha = clamp(winceParams.x, 0.0, 1.0);
+    float normalVis = 1.0 - ouchAlpha;
+    float normalEyeScaleY = exprParams.z * mix(1.0, 0.1, ouchAlpha);
+
+    // 3. Left eye (pupil follow + blink/wince scale, original color without hue shift)
+    vec4 eyeL = sampleEye(eyeLeftRect, v_uv, exprParams.xy, normalEyeScaleY);
+    eyeL.a *= normalVis;
     col = alphaOver(col, eyeL);
 
-    // 4. Right eye (pupil follow + blink scale, original color without hue shift)
-    vec4 eyeR = sampleEye(eyeRightRect, v_uv, exprParams.xy, exprParams.z);
+    // 4. Right eye
+    vec4 eyeR = sampleEye(eyeRightRect, v_uv, exprParams.xy, normalEyeScaleY);
+    eyeR.a *= normalVis;
     col = alphaOver(col, eyeR);
 
-    // 5. Mouth (fixed rig rect, unaffected by pupil follow, blink, or hue shift)
-    vec2 mouthUv = (v_uv - mouthRect.xy) / mouthRect.zw;
+    // 5. Mouth (squishes vertically when wincing)
+    vec2 mouthCenter = mouthRect.xy + mouthRect.zw * 0.5;
+    vec2 mouthDelta = v_uv - mouthCenter;
+    mouthDelta.y /= mix(1.0, 0.1, ouchAlpha);
+    vec2 mouthUv = mouthDelta / mouthRect.zw + 0.5;
     vec4 mouth = sampleClamped(mouthTexture, mouthUv);
+    mouth.a *= normalVis;
     col = alphaOver(col, mouth);
+
+    // 6. Wincing `> <` eyes + wavy mouth (`styles.css:905-937`)
+    if (ouchAlpha > 0.002) {
+      float oScale = mix(0.84, 1.0, clamp(winceParams.w, 0.0, 1.0));
+      vec2 oUv = (v_uv - 0.5) / oScale + 0.5;
+      vec4 ouch = sampleClamped(ouchTexture, oUv);
+      ouch.a *= ouchAlpha;
+      col = alphaOver(col, ouch);
+    }
+
+    // 7. Sweat teardrop (`styles.css:914-943`)
+    float sweatAlpha = clamp(winceParams.y, 0.0, 1.0);
+    if (sweatAlpha > 0.002) {
+      float sScale = mix(0.7, 1.0, sweatAlpha);
+      vec2 sCenter = sweatRect.xy + sweatRect.zw * 0.5 + vec2(0.0, winceParams.z);
+      vec2 sUv = (v_uv - sCenter) / (sweatRect.zw * sScale) + 0.5;
+      vec4 sweat = sampleClamped(sweatTexture, sUv);
+      sweat.a *= sweatAlpha;
+      col = alphaOver(col, sweat);
+    }
 
     col *= tintColor;
     if (col.a < 0.004) discard;

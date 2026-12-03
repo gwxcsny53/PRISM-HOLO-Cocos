@@ -16,7 +16,19 @@
 import { createSpringGroup, SpringValue, stepSprings, type SpringGroup } from './SpringValue';
 
 export type PackViewMode = 'interactive' | 'front' | 'side' | 'back';
-export type PackStageState = 'enter' | 'idle';
+export type PackStageState = 'enter' | 'idle' | 'open';
+
+export interface PackTearMotionInput {
+    burstActive?: boolean;
+    isDragging?: boolean;
+    dragMoved?: boolean;
+    dragDyCss?: number;
+    tearP?: number;
+    tearPTo?: number;
+    tearDir?: 1 | -1;
+    isBeingTorn?: boolean;
+    pxToWorld?: number;
+}
 
 export interface PointerInputState {
     /** Normalized viewport horizontal coordinate in [-1, 1], left = -1, right = +1. */
@@ -54,8 +66,27 @@ export interface PackMotionFrameState {
     pupilOffset: [number, number];
     /** Eye vertical scale for natural blinking (`1` = open, `0.08` = closed). */
     eyeScaleY: number;
+    /** Cocos scale (scaleX, scaleY, 1) driven by `squeezeSpring` (`main.js:2173`). */
+    scale: [number, number, number];
+    /** Vertical tug offset in CSS px (`main.js:2025-2028`). */
+    verticalTugCss: number;
+    /** Optional idle zAngle impulse (`+115 deg` when `tearPTo > 0`, `main.js:2045`). */
+    idleNudgeZAngleKick: number;
     /** Dynamic foil shader uniforms matching `main.js:2176-2180`. */
     shader: PackShaderUniformState;
+}
+
+/** Original `main.js:2025-2028` nonlinear vertical tug offset in CSS px. */
+export function computeVerticalTugCss(
+    dyCss: number,
+    motionScale: number,
+    dragMoved: boolean,
+    tearPTo: number,
+): number {
+    if (!motionScale || !dragMoved || tearPTo > 0 || dyCss === 0) {
+        return 0;
+    }
+    return Math.sign(dyCss) * 170 * (1 - 1 / (1 + Math.abs(dyCss) / 170));
 }
 
 // Original constants from `src/main.js:2059-2060`:
@@ -77,6 +108,8 @@ export class PackMotionController {
         rz: number;
     }>;
     public readonly pupilOffset: SpringGroup<{ x: number; y: number }>;
+    /** Original squeeze spring (`main.js:538`): `response = 0.3, bounce = 0.45`. */
+    public readonly squeezeSpring = new SpringValue(0, 0.3, 0.45);
 
     private readonly allSprings: SpringValue[];
     private stageState: PackStageState = 'idle';
@@ -101,11 +134,30 @@ export class PackMotionController {
             this.packPose.rz,
             this.pupilOffset.x,
             this.pupilOffset.y,
+            this.squeezeSpring,
         ];
     }
 
     public getStageState(): PackStageState {
         return this.stageState;
+    }
+
+    public setStageOpen(): void {
+        this.stageState = 'open';
+    }
+
+    /**
+     * Interrupts `enter` intro immediately when grabbed (`main.js:1820-1825`).
+     */
+    public interruptIntroForGrab(): void {
+        if (this.stageState !== 'enter') return;
+        this.stageState = 'idle';
+        this.squeezeSpring.v -= 6;
+        this.packPose.x.configure(0.28, 0.25);
+        this.packPose.y.configure(0.28, 0.25);
+        this.packPose.rx.configure(0.28, 0.25);
+        this.packPose.ry.configure(0.28, 0.25);
+        this.packPose.rz.configure(0.28, 0.25);
     }
 
     /**
@@ -143,11 +195,14 @@ export class PackMotionController {
     }
 
     /**
-     * Subtle recoil/rattle kick during active tear progression (`main.js:2093-2094`).
+     * Subtle recoil/rattle kick during active tear progression (`main.js:2093-2096`).
      */
-    public applyTearKick(dyWorld: number, drzCocosDeg: number): void {
+    public applyTearKick(dyWorld: number, drzCocosDeg: number, dp = 0): void {
         this.packPose.y.v += dyWorld;
         this.packPose.rz.v += drzCocosDeg;
+        if (dp > 0) {
+            this.squeezeSpring.v += dp * 19;
+        }
     }
 
     /**
@@ -157,6 +212,7 @@ export class PackMotionController {
      * - Rotational snap impulse (`rz.v -= dir * 40` CSS -> `+dir * 40` Cocos)
      */
     public enterBurstRecoil(direction: 1 | -1, pxToWorld: number): void {
+        this.stageState = 'open';
         this.packPose.rx.configure(0.3, 0.28);
         this.packPose.ry.configure(0.3, 0.28);
         this.packPose.rx.to = 0;
@@ -175,7 +231,7 @@ export class PackMotionController {
         pointer: PointerInputState,
         viewMode: PackViewMode = 'interactive',
         reducedMotion = false,
-        burstActive = false,
+        tearInput: boolean | PackTearMotionInput = false,
     ): PackMotionFrameState {
         const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(0.05, dt) : 0;
         this.clockSec += safeDt;
@@ -187,8 +243,29 @@ export class PackMotionController {
             }
         }
 
+        const tm: PackTearMotionInput = typeof tearInput === 'boolean' ? { burstActive: tearInput } : tearInput;
+        const burstActive = Boolean(tm.burstActive) || this.stageState === 'open';
+        const isDragging = Boolean(tm.isDragging);
+        const dragMoved = Boolean(tm.dragMoved);
+        const dragDyCss = tm.dragDyCss ?? 0;
+        const tearP = tm.tearP ?? 0;
+        const tearPTo = tm.tearPTo ?? 0;
+        const tearDir: 1 | -1 = tm.tearDir ?? 1;
+        const isBeingTorn = Boolean(tm.isBeingTorn);
+        const pxToWorld = tm.pxToWorld ?? (2.0 / 406);
+
         const motionScale = reducedMotion ? 0 : 1;
-        const tiltFactor = reducedMotion ? 0.5 : 1;
+        const dragDamp = dragMoved ? 0.25 : 1;
+        const tiltFactor = dragDamp * (reducedMotion ? 0.5 : 1);
+
+        const verticalTugCss = computeVerticalTugCss(dragDyCss, motionScale, dragMoved, tearPTo);
+        this.squeezeSpring.to = verticalTugCss
+            ? -Math.abs(verticalTugCss) / 90
+            : isBeingTorn && this.stageState === 'idle'
+                ? motionScale
+                : 0;
+
+        let idleNudgeZAngleKick = 0;
 
         if (burstActive) {
             // Keep rx/ry returning to 0 while packFall overrides rz.to (`main.js:1747-1748, 2165`)
@@ -200,18 +277,21 @@ export class PackMotionController {
             const nx = pointer.inside ? clamp(pointer.nx, -1, 1) : 0;
             const ny = pointer.inside ? clamp(pointer.ny, -1, 1) : 0;
 
-            // Hover amplitude 7px / 410px * 2.0 world height ≈ 0.034 world units
+            // Hover amplitude 7px * pxToWorld + verticalTug (`main.js:2038`)
             this.packPose.x.to = 0;
-            this.packPose.y.to = -Math.sin(this.clockSec * 1.4) * 0.034 * motionScale;
+            this.packPose.y.to = -(Math.sin(this.clockSec * 1.4) * 7 * motionScale + verticalTugCss) * pxToWorld;
             this.packPose.ry.to = nx * 22 * tiltFactor;
-            // CSS: rx.to = -ny * 16; Cocos euler.x = -CSS_rx = +ny * 16
-            // Moving mouse up (ny = -1) tilts top edge backward (-rx in Cocos).
-            this.packPose.rx.to = ny * 16 * tiltFactor;
-            // CSS: rz.to = sin(t*0.9)*1.6; Cocos euler.z = -CSS_rz
-            this.packPose.rz.to = -Math.sin(this.clockSec * 0.9) * 1.6 * motionScale;
+            // CSS: rx.to = -ny * 16 * tiltFactor - squeezeSpring.x * 6; Cocos euler.x = -CSS_rx
+            this.packPose.rx.to = ny * 16 * tiltFactor + this.squeezeSpring.x * 6;
+            // CSS: rz.to = sin(t*0.9)*1.6*motionScale - (isBeingTorn && p>0 ? dir*p*3 : 0); Cocos euler.z = -CSS_rz
+            const tearTiltCss = isBeingTorn && tearP > 0 ? tearDir * tearP * 3 : 0;
+            this.packPose.rz.to = -Math.sin(this.clockSec * 0.9) * 1.6 * motionScale + tearTiltCss;
 
-            if (this.stageState === 'idle' && motionScale && this.clockSec > this.nextIdleNudgeSec) {
+            if (this.stageState === 'idle' && !isDragging && tearPTo < 1 && motionScale && this.clockSec > this.nextIdleNudgeSec) {
                 this.packPose.rz.v += (this.rng() < 0.5 ? -1 : 1) * 68;
+                if (tearPTo > 0) {
+                    idleNudgeZAngleKick = 115;
+                }
                 this.nextIdleNudgeSec = this.clockSec + 4.2 + this.rng() * 2.8;
             }
         } else {
@@ -233,10 +313,10 @@ export class PackMotionController {
             this.pupilOffset.y.to = 0;
         }
 
-        // Blink scheduler (`main.js:2050-2053, 326-332`: 2.2..5.4s interval, 165ms duration)
+        // Blink scheduler (`main.js:2050-2053, 326-332`: suppressed while tearing)
         if (this.clockSec > this.nextBlinkSec) {
             this.nextBlinkSec = this.clockSec + 2.2 + this.rng() * 3.2;
-            if (motionScale) {
+            if (motionScale && !isBeingTorn) {
                 this.blinkProgressSec = 0;
             }
         }
@@ -251,7 +331,6 @@ export class PackMotionController {
             } else {
                 const u = this.blinkProgressSec / blinkDuration;
                 const tri = u < 0.5 ? u * 2 : (1 - u) * 2;
-                // Cubic ease-in-out approximation matching CSS cubic-bezier(0.77, 0, 0.175, 1)
                 const eased = tri * tri * (3 - 2 * tri);
                 eyeScaleY = 1 - 0.92 * eased;
             }
@@ -259,7 +338,6 @@ export class PackMotionController {
 
         stepSprings(this.allSprings, safeDt);
 
-        // Shader parameters (`main.js:2176-2180`), mapped back to CSS rx convention (`cssRx = -cocosRx`)
         const ry = this.packPose.ry.x;
         const cssRx = -this.packPose.rx.x;
         const shader: PackShaderUniformState = {
@@ -270,12 +348,18 @@ export class PackMotionController {
             hueShift: clamp(ry * 1.2 + cssRx * 0.8, -22, 22),
         };
 
+        const scaleX = 1 + 0.03 * this.squeezeSpring.x;
+        const scaleY = 1 - 0.06 * this.squeezeSpring.x;
+
         return {
             stageState: this.stageState,
             position: [this.packPose.x.x, this.packPose.y.x, 0],
             eulerDeg: [this.packPose.rx.x, this.packPose.ry.x, this.packPose.rz.x],
             pupilOffset: [this.pupilOffset.x.x, this.pupilOffset.y.x],
             eyeScaleY,
+            scale: [scaleX, scaleY, 1],
+            verticalTugCss,
+            idleNudgeZAngleKick,
             shader,
         };
     }

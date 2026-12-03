@@ -5,13 +5,11 @@ import {
     Color,
     Component,
     EffectAsset,
-    EventMouse,
-    EventTouch,
     Graphics,
     ImageAsset,
-    Input,
     Label,
     Layers,
+    Mat4,
     Material,
     Mesh,
     MeshRenderer,
@@ -23,13 +21,11 @@ import {
     Widget,
     director,
     game,
-    input,
+    geometry,
     resources,
     utils,
 } from 'cc';
-import {
-    DEFAULT_PACK_DIMENSIONS,
-} from '../../core/pack/PackGeometry';
+import { DEFAULT_PACK_DIMENSIONS } from '../../core/pack/PackGeometry';
 import {
     PackMotionController,
     type PackViewMode,
@@ -44,6 +40,10 @@ import {
     steerRemainingTear,
 } from '../../core/pack/TearGeometry';
 import {
+    type MascotFeedbackFlags,
+    TearInteractionController,
+} from '../../core/pack/TearInteractionController';
+import {
     ORIG_PACK_HEIGHT_PX,
     TearSequenceController,
 } from '../../core/pack/TearSequenceController';
@@ -53,7 +53,7 @@ function createMulberry32(seed: number): () => number {
     let a = seed >>> 0;
     return () => {
         a |= 0;
-        a = (a + 0x6D2B79F5) | 0;
+        a = (a + 0x6d2b79f5) | 0;
         let t = Math.imul(a ^ (a >>> 15), 1 | a);
         t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
         return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
@@ -70,6 +70,19 @@ interface DebugHook {
     setLightMode: (mode: StageLightMode) => void;
     setViewMode: (mode: PackViewMode) => void;
     setReducedMotion: (enabled: boolean) => void;
+    setDebugPanelVisible: (visible: boolean) => void;
+    setOnPackOpened: (cb: (() => void) | null) => void;
+    hitTestClientPoint: (clientX: number, clientY: number) => boolean;
+    getPackGrabClientBounds: () => {
+        left: number;
+        right: number;
+        top: number;
+        bottom: number;
+        width: number;
+        height: number;
+        centerX: number;
+        centerY: number;
+    } | null;
     replayIntro: () => void;
     setPointerNormalized: (nx: number, ny: number, inside: boolean) => void;
     setTearState: (progress: number, direction?: TearDirection, inspectMode?: StripInspectMode, instant?: boolean) => void;
@@ -82,6 +95,21 @@ interface DebugHook {
     steerTear: (slope: number) => void;
     regenerateTearLine: (seed?: number) => void;
     resetTear: () => void;
+    getInteractionState: () => {
+        stageState: string;
+        isDragging: boolean;
+        dragMoved: boolean;
+        pointerId: number | null;
+        pTo: number;
+        pX: number;
+        direction: TearDirection;
+        feedback: MascotFeedbackFlags;
+        squeezeX: number;
+        verticalTugCss: number;
+        packScale: [number, number, number];
+        debugPanelVisible: boolean;
+        completeCount: number;
+    };
     getStats: () => {
         fps: number;
         avgFrameMs: number;
@@ -96,6 +124,7 @@ interface DebugHook {
         eulerDeg: [number, number, number];
         pupilOffset: [number, number];
         eyeScaleY: number;
+        packScale: [number, number, number];
         tearProgress: number;
         tearDirection: TearDirection;
         sliceCount: TearSliceCount;
@@ -115,13 +144,16 @@ interface DebugHook {
         completeCount: number;
         packFallOffsetY: number;
         stripPosition: [number, number, number];
+        dragMoved: boolean;
+        feedback: MascotFeedbackFlags;
+        debugPanelVisible: boolean;
     };
 }
 
 /**
  * Scene entry controller for `PackPrototype.scene`.
- * Manages procedural stage backdrop, ground shadow, mouse/touch tracking,
- * motion controller stepping, and compact prototype verification controls.
+ * Manages procedural stage backdrop, ground shadow, unified Web Pointer capture + 3D ray hit testing,
+ * formal pack-opening interaction, mascot wincing/squeeze feedback, and collapsible debug controls.
  */
 @ccclass('PackPrototypeController')
 export class PackPrototypeController extends Component {
@@ -140,17 +172,32 @@ export class PackPrototypeController extends Component {
     private lightMode: StageLightMode = 'dark';
     private viewMode: PackViewMode = 'interactive';
     private reducedMotion = false;
+    private debugPanelVisible = false;
 
     private tearContour: TearContour97 = generateTearLine();
     private tearSequence = new TearSequenceController();
+    private tearInteraction = new TearInteractionController(this.tearSequence);
+    private externalOnPackOpened: (() => void) | null = null;
+
     private sliceCount: TearSliceCount = 12;
     private curlMode: TearCurlMode = 'curl';
     private stripInspectMode: StripInspectMode = 'in-place';
     private pendingJustBurst = false;
+    private tearDirty = false;
+    private lastDragEndMs = 0;
+
     private lastStripPos: [number, number, number] = [0, 0, 0];
     private lastPackFallOffsetY = 0;
     private lastPackVisible = true;
+    private lastVerticalTugCss = 0;
+    private lastPackScale: [number, number, number] = [1, 1, 1];
+
     private readonly tmpShadowColor = new Color(255, 255, 255, 255);
+    private readonly tmpRay = new geometry.Ray();
+    private readonly tmpInvWorld = new Mat4();
+    private readonly tmpLocalO = new Vec3();
+    private readonly tmpLocalD = new Vec3();
+    private readonly tmpWorldCenter = new Vec3();
 
     private readonly pointer: PointerInputState = {
         nx: 0,
@@ -163,8 +210,11 @@ export class PackPrototypeController extends Component {
     private readonly tmpScale = new Vec3(1, 1, 1);
     private readonly tmpPos = new Vec3();
 
-    private statsLabel: Label | null = null;
+    private dockNode: Node | null = null;
     private statusLabel: Label | null = null;
+    private statsLabel: Label | null = null;
+    private hintLabel: Label | null = null;
+    private debugToggleLabel: Label | null = null;
     private godBtnLabel: Label | null = null;
     private lightBtnLabel: Label | null = null;
     private motionBtnLabel: Label | null = null;
@@ -176,6 +226,7 @@ export class PackPrototypeController extends Component {
     private stripBtnLabel: Label | null = null;
     private themeButtons: Array<{ bg: Graphics; label: Label }> = [];
     private viewButtons: Map<PackViewMode, Graphics> = new Map();
+    private interactiveUiTargets: Array<{ node: Node; ui: UITransform }> = [];
 
     private fpsFrames = 0;
     private fpsAccumSec = 0;
@@ -186,12 +237,20 @@ export class PackPrototypeController extends Component {
     private lastPupilOffset: [number, number] = [0, 0];
     private lastEyeScaleY = 1;
 
+    private canvasListenersBound = false;
+
     start(): void {
         const isCoarsePointer =
             typeof window !== 'undefined' &&
             typeof window.matchMedia === 'function' &&
             window.matchMedia('(pointer: coarse)').matches;
         this.sliceCount = isCoarsePointer ? 8 : 12;
+
+        this.tearSequence.setOnTearComplete(() => {
+            if (this.externalOnPackOpened) {
+                this.externalOnPackOpened();
+            }
+        });
 
         const scene = this.node.scene;
         const camNode = scene?.getChildByName('MainCamera') ?? scene?.getChildByName('Main Camera') ?? null;
@@ -206,20 +265,14 @@ export class PackPrototypeController extends Component {
 
         const stageNode = scene?.getChildByName('Stage') ?? this.createChildNode(scene ?? this.node, 'Stage');
         this.buildStageBackdrop(stageNode);
-        this.buildDebugUi();
-        this.bindInputs();
+        this.buildUi();
+        this.bindWebInputs();
         this.loadAssetsAndBuildPack(scene ?? this.node);
         this.registerDebugHook();
     }
 
     onDestroy(): void {
-        input.off(Input.EventType.MOUSE_MOVE, this.onMouseMove, this);
-        input.off(Input.EventType.TOUCH_START, this.onTouchActive, this);
-        input.off(Input.EventType.TOUCH_MOVE, this.onTouchActive, this);
-        input.off(Input.EventType.TOUCH_END, this.onTouchEnd, this);
-        input.off(Input.EventType.TOUCH_CANCEL, this.onTouchEnd, this);
-        game.canvas?.removeEventListener('mouseleave', this.onCanvasLeave);
-
+        this.unbindWebInputs();
         this.packView?.destroy();
         this.shadowMesh?.destroy();
         this.shadowMat?.destroy();
@@ -230,10 +283,29 @@ export class PackPrototypeController extends Component {
         this.lightBackdropTex?.destroy();
     }
 
+    onDisable(): void {
+        this.tearInteraction.endDrag(undefined, 'reset', this.motion);
+    }
+
     update(dt: number): void {
         if (!this.packView) return;
 
         const dims = this.packView.dims ?? DEFAULT_PACK_DIMENSIONS;
+        const pxToWorld = dims.height / ORIG_PACK_HEIGHT_PX;
+
+        const motionInput = this.tearInteraction.getMotionInput(pxToWorld);
+        const motionState = this.motion.update(
+            dt,
+            this.pointer,
+            this.viewMode,
+            this.reducedMotion,
+            motionInput,
+        );
+
+        if (motionState.idleNudgeZAngleKick !== 0) {
+            this.tearSequence.applyIdleNudgeKick(motionState.idleNudgeZAngleKick);
+        }
+
         const seqState = this.tearSequence.step(
             dt,
             this.tearContour,
@@ -244,54 +316,43 @@ export class PackPrototypeController extends Component {
         this.pendingJustBurst = false;
 
         if (seqState.justBurst && !this.reducedMotion) {
-            this.motion.enterBurstRecoil(seqState.direction, dims.height / ORIG_PACK_HEIGHT_PX);
+            this.motion.enterBurstRecoil(seqState.direction, pxToWorld);
         } else if (seqState.packKickDyWorld !== 0 || seqState.packKickDrzCocosDeg !== 0) {
-            this.motion.applyTearKick(seqState.packKickDyWorld, seqState.packKickDrzCocosDeg);
+            this.motion.applyTearKick(
+                seqState.packKickDyWorld,
+                seqState.packKickDrzCocosDeg,
+                seqState.deltaProgress,
+            );
         }
         if (seqState.packFalling) {
             this.motion.setBurstFallRotation(seqState.direction);
         }
 
-        const state = this.motion.update(
-            dt,
-            this.pointer,
-            this.viewMode,
-            this.reducedMotion,
-            seqState.isBurstActive,
-        );
-
-        this.packView.setPackVisible(seqState.packVisible);
-        this.packView.applyMotionState(state, seqState.packFallOffsetY);
-        this.packView.updateTearFrame(
-            this.tearContour,
-            seqState,
-            this.sliceCount,
-            this.curlMode,
-            this.stripInspectMode,
-            this.reducedMotion ? 0 : 1,
-        );
-
-        this.lastPoseEuler = state.eulerDeg;
-        this.lastPackPos = state.position;
-        this.lastPupilOffset = state.pupilOffset;
-        this.lastEyeScaleY = state.eyeScaleY;
-        this.lastStripPos = seqState.stripPosition;
-        this.lastPackFallOffsetY = seqState.packFallOffsetY;
-        this.lastPackVisible = seqState.packVisible;
-
-        // Ground shadow follows pack horizontal drift, hover scale & post-burst fade (`main.js:2203-2209`)
-        if (this.shadowNode) {
-            this.shadowNode.active = seqState.groundShadowAlpha > 0.01 && seqState.packVisible;
-            this.tmpPos.set(state.position[0], -1.14, -0.02);
-            this.shadowNode.setPosition(this.tmpPos);
-            const s = 1 - state.position[1] * 0.35;
-            this.tmpScale.set(s, s, 1);
-            this.shadowNode.setScale(this.tmpScale);
-            if (this.shadowMat) {
-                this.tmpShadowColor.a = Math.round(255 * seqState.groundShadowAlpha);
-                this.shadowMat.setProperty('mainColor', this.tmpShadowColor);
+        // INT-07 formal auto-burst (`p > 0.985 && p.to >= 1`)
+        const canvas = game.canvas;
+        const viewportH = canvas?.getBoundingClientRect().height || 720;
+        if (this.tearInteraction.checkAutoBurst(this.motion, this.reducedMotion, viewportH)) {
+            this.pendingJustBurst = !this.reducedMotion;
+            if (this.reducedMotion) {
+                this.packView.setPackVisible(false);
             }
+            const burstStep = this.tearSequence.step(
+                0,
+                this.tearContour,
+                dims,
+                this.reducedMotion,
+                this.pendingJustBurst,
+            );
+            if (!this.reducedMotion) {
+                this.motion.enterBurstRecoil(burstStep.direction, pxToWorld);
+            }
+            this.pendingJustBurst = false;
+            this.applyFrameToView(motionState, burstStep, dt);
+            this.refreshUiLabels();
+            return;
         }
+
+        this.applyFrameToView(motionState, seqState, dt);
 
         // Periodic stats update (every ~0.4s)
         this.fpsFrames++;
@@ -302,6 +363,52 @@ export class PackPrototypeController extends Component {
             this.fpsFrames = 0;
             this.fpsAccumSec = 0;
             this.refreshStatsLabel();
+        }
+    }
+
+    private applyFrameToView(
+        motionState: ReturnType<PackMotionController['update']>,
+        seqState: ReturnType<TearSequenceController['step']>,
+        dt: number,
+    ): void {
+        if (!this.packView) return;
+
+        this.packView.setPackVisible(seqState.packVisible);
+        this.packView.applyMotionState(motionState, seqState.packFallOffsetY);
+        this.packView.applyMascotFeedback(dt, this.tearInteraction.getFeedback(), this.reducedMotion);
+
+        this.packView.updateTearFrame(
+            this.tearContour,
+            seqState,
+            this.sliceCount,
+            this.curlMode,
+            this.stripInspectMode,
+            this.reducedMotion ? 0 : 1,
+            this.tearDirty,
+        );
+        this.tearDirty = false;
+
+        this.lastPoseEuler = motionState.eulerDeg;
+        this.lastPackPos = motionState.position;
+        this.lastPupilOffset = motionState.pupilOffset;
+        this.lastEyeScaleY = motionState.eyeScaleY;
+        this.lastVerticalTugCss = motionState.verticalTugCss;
+        this.lastPackScale = motionState.scale;
+        this.lastStripPos = seqState.stripPosition;
+        this.lastPackFallOffsetY = seqState.packFallOffsetY;
+        this.lastPackVisible = seqState.packVisible;
+
+        if (this.shadowNode) {
+            this.shadowNode.active = seqState.groundShadowAlpha > 0.01 && seqState.packVisible;
+            this.tmpPos.set(motionState.position[0], -1.14, -0.02);
+            this.shadowNode.setPosition(this.tmpPos);
+            const s = 1 - motionState.position[1] * 0.35;
+            this.tmpScale.set(s, s, 1);
+            this.shadowNode.setScale(this.tmpScale);
+            if (this.shadowMat) {
+                this.tmpShadowColor.a = Math.round(255 * seqState.groundShadowAlpha);
+                this.shadowMat.setProperty('mainColor', this.tmpShadowColor);
+            }
         }
     }
 
@@ -364,7 +471,6 @@ export class PackPrototypeController extends Component {
     }
 
     private buildStageBackdrop(stageNode: Node): void {
-        // Simple self-made dark & light backdrop textures rendered behind the 3D pack (`z = -5`)
         this.darkBackdropTex = this.createBackdropTexture('dark');
         this.lightBackdropTex = this.createBackdropTexture('day');
 
@@ -400,7 +506,6 @@ export class PackPrototypeController extends Component {
         bgMr.shadowCastingMode = 0;
         bgMr.receiveShadow = 0;
 
-        // 3D MainCamera renders first (clearing color & depth), UI Canvas Camera renders on top (depth only)
         if (this.mainCamera) {
             this.mainCamera.clearFlags = Camera.ClearFlag.SOLID_COLOR | Camera.ClearFlag.DEPTH | Camera.ClearFlag.STENCIL;
             this.mainCamera.clearColor = new Color(7, 11, 9, 255);
@@ -412,7 +517,6 @@ export class PackPrototypeController extends Component {
             uiCam.clearFlags = Camera.ClearFlag.DEPTH_ONLY;
         }
 
-        // Ground shadow mesh in 3D Stage
         this.shadowTex = this.createGroundShadowTexture();
         this.shadowMesh = utils.MeshUtils.createMesh({
             positions: [
@@ -430,7 +534,7 @@ export class PackPrototypeController extends Component {
         this.shadowMat = new Material();
         this.shadowMat.initialize({
             effectName: 'builtin-unlit',
-            technique: 1, // transparent
+            technique: 1,
             defines: { USE_TEXTURE: true },
         });
         this.shadowMat.setProperty('mainTexture', this.shadowTex);
@@ -458,7 +562,6 @@ export class PackPrototypeController extends Component {
             ctx.fillStyle = '#070b09';
             ctx.fillRect(0, 0, w, h);
 
-            // Soft radial studio glow
             const glow = ctx.createRadialGradient(w * 0.5, h * 0.44, 10, w * 0.5, h * 0.44, w * 0.52);
             glow.addColorStop(0, 'rgba(130, 185, 160, 0.22)');
             glow.addColorStop(0.5, 'rgba(30, 62, 48, 0.14)');
@@ -466,7 +569,6 @@ export class PackPrototypeController extends Component {
             ctx.fillStyle = glow;
             ctx.fillRect(0, 0, w, h);
 
-            // Overhead spotlight cone
             const spot = ctx.createLinearGradient(0, 0, 0, h * 0.72);
             spot.addColorStop(0, 'rgba(220, 245, 232, 0.18)');
             spot.addColorStop(1, 'rgba(220, 245, 232, 0)');
@@ -490,7 +592,6 @@ export class PackPrototypeController extends Component {
             ctx.fillRect(0, 0, w, h);
         }
 
-        // Subtle architectural vertical ribs (simple procedural placeholder)
         ctx.fillStyle = mode === 'dark' ? 'rgba(255, 255, 255, 0.024)' : 'rgba(20, 32, 26, 0.03)';
         for (let x = 0; x < w; x += 12) {
             const edgeFactor = Math.abs(x / w - 0.5) * 2;
@@ -525,71 +626,320 @@ export class PackPrototypeController extends Component {
         return tex;
     }
 
-    private bindInputs(): void {
-        input.on(Input.EventType.MOUSE_MOVE, this.onMouseMove, this);
-        input.on(Input.EventType.TOUCH_START, this.onTouchActive, this);
-        input.on(Input.EventType.TOUCH_MOVE, this.onTouchActive, this);
-        input.on(Input.EventType.TOUCH_END, this.onTouchEnd, this);
-        input.on(Input.EventType.TOUCH_CANCEL, this.onTouchEnd, this);
-        game.canvas?.addEventListener('mouseleave', this.onCanvasLeave);
+    private bindWebInputs(): void {
+        const canvas = game.canvas;
+        if (!canvas || this.canvasListenersBound) return;
+        this.canvasListenersBound = true;
+        canvas.style.touchAction = 'none';
+        if (canvas.tabIndex < 0) canvas.tabIndex = 0;
+
+        canvas.addEventListener('pointerdown', this.onCanvasPointerDown);
+        canvas.addEventListener('lostpointercapture', this.onLostPointerCapture);
+        canvas.addEventListener('click', this.onCanvasClick);
+        canvas.addEventListener('keydown', this.onCanvasKeyDown);
+        window.addEventListener('pointermove', this.onWindowPointerMove);
+        window.addEventListener('pointerup', this.onWindowPointerUp);
+        window.addEventListener('pointercancel', this.onWindowPointerCancel);
+        window.addEventListener('blur', this.onWindowBlur);
+        document.documentElement?.addEventListener('pointerleave', this.onDocumentLeave);
     }
 
-    private readonly onCanvasLeave = (): void => {
+    private unbindWebInputs(): void {
+        const canvas = game.canvas;
+        if (canvas && this.canvasListenersBound) {
+            canvas.removeEventListener('pointerdown', this.onCanvasPointerDown);
+            canvas.removeEventListener('lostpointercapture', this.onLostPointerCapture);
+            canvas.removeEventListener('click', this.onCanvasClick);
+            canvas.removeEventListener('keydown', this.onCanvasKeyDown);
+        }
+        if (this.canvasListenersBound) {
+            window.removeEventListener('pointermove', this.onWindowPointerMove);
+            window.removeEventListener('pointerup', this.onWindowPointerUp);
+            window.removeEventListener('pointercancel', this.onWindowPointerCancel);
+            window.removeEventListener('blur', this.onWindowBlur);
+            document.documentElement?.removeEventListener('pointerleave', this.onDocumentLeave);
+            this.canvasListenersBound = false;
+        }
+    }
+
+    private readonly onCanvasPointerDown = (e: PointerEvent): void => {
+        this.updatePointerFromClient(e.clientX, e.clientY);
+        if (e.button !== 0) return;
+        if (this.isClientPointOverUi(e.clientX, e.clientY)) return;
+        if (!this.hitTestPack(e.clientX, e.clientY)) return;
+
+        this.tearSequence.cancelAutoDemo();
+        const accepted = this.tearInteraction.onPointerDown(
+            {
+                pointerId: e.pointerId,
+                clientX: e.clientX,
+                clientY: e.clientY,
+                button: e.button,
+                pointerType: e.pointerType,
+            },
+            this.motion,
+        );
+        if (accepted) {
+            try {
+                game.canvas?.setPointerCapture(e.pointerId);
+            } catch {}
+        }
+    };
+
+    private readonly onWindowPointerMove = (e: PointerEvent): void => {
+        this.updatePointerFromClient(e.clientX, e.clientY);
+        if (!this.tearInteraction.isDragging()) return;
+        const { packWidthCss, packHeightCss } = this.getPackLayoutCssMetrics();
+        const updated = this.tearInteraction.onPointerMove(
+            {
+                pointerId: e.pointerId,
+                clientX: e.clientX,
+                clientY: e.clientY,
+                buttons: e.buttons,
+                pointerType: e.pointerType,
+            },
+            this.motion,
+            this.tearContour,
+            packWidthCss,
+            packHeightCss,
+        );
+        if (updated) {
+            this.tearDirty = true;
+            this.refreshHintLabel();
+        }
+    };
+
+    private readonly onWindowPointerUp = (e: PointerEvent): void => {
+        if (!this.tearInteraction.isDragging()) return;
+        const ended = this.tearInteraction.endDrag(e.pointerId, 'up', this.motion, true);
+        if (ended) {
+            this.lastDragEndMs = performance.now();
+            try {
+                if (game.canvas?.hasPointerCapture?.(e.pointerId)) {
+                    game.canvas.releasePointerCapture(e.pointerId);
+                }
+            } catch {}
+            this.refreshHintLabel();
+        }
+    };
+
+    private readonly onWindowPointerCancel = (e: PointerEvent): void => {
+        if (this.tearInteraction.endDrag(e.pointerId, 'cancel', this.motion, false)) {
+            this.refreshHintLabel();
+        }
+    };
+
+    private readonly onLostPointerCapture = (e: PointerEvent): void => {
+        if (this.tearInteraction.endDrag(e.pointerId, 'lostcapture', this.motion, false)) {
+            this.refreshHintLabel();
+        }
+    };
+
+    private readonly onWindowBlur = (): void => {
+        this.pointer.inside = false;
+        if (this.tearInteraction.endDrag(undefined, 'blur', this.motion, false)) {
+            this.refreshHintLabel();
+        }
+    };
+
+    private readonly onDocumentLeave = (): void => {
         this.pointer.inside = false;
     };
 
-    private onMouseMove(event: EventMouse): void {
-        event.getUILocation(this.tmpVec2);
-        this.updatePointerFromUiLocation(this.tmpVec2.x, this.tmpVec2.y);
-    }
+    private readonly onCanvasClick = (e: MouseEvent): void => {
+        if (this.isClientPointOverUi(e.clientX, e.clientY)) return;
+        if (!this.hitTestPack(e.clientX, e.clientY)) return;
+        if (performance.now() - this.lastDragEndMs > 180) {
+            this.tearInteraction.clearSyntheticClickLatch();
+        }
+        const isKeyboard = e.detail === 0;
+        if (this.tearInteraction.onClick(isKeyboard, this.motion)) {
+            this.refreshHintLabel();
+        }
+    };
 
-    private onTouchActive(event: EventTouch): void {
-        event.getUILocation(this.tmpVec2);
-        this.updatePointerFromUiLocation(this.tmpVec2.x, this.tmpVec2.y);
-    }
+    private readonly onCanvasKeyDown = (e: KeyboardEvent): void => {
+        if (e.repeat) return;
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        if (this.motion.getStageState() !== 'idle') return;
+        e.preventDefault();
+        this.tearInteraction.clearSyntheticClickLatch();
+        if (this.tearInteraction.onClick(true, this.motion)) {
+            this.refreshHintLabel();
+        }
+    };
 
-    private onTouchEnd(): void {
-        this.pointer.inside = false;
-    }
-
-    private updatePointerFromUiLocation(uiX: number, uiY: number): void {
-        const uiTrans = this.node.getComponent(UITransform);
-        const w = uiTrans?.width || 1280;
-        const h = uiTrans?.height || 720;
-        const nx = (uiX / w) * 2 - 1;
-        // Cocos UI Y is bottom-up; CSS ny is top-down (-1 at top, +1 at bottom)
-        const ny = 1 - (uiY / h) * 2;
-
-        // Compute offset relative to actual screen-projected pack center in pack-height units (`main.js:2057-2058`)
+    private getPackLayoutCssMetrics(): {
+        rectLeft: number;
+        rectTop: number;
+        rectWidth: number;
+        rectHeight: number;
+        visibleWorldH: number;
+        pxToWorld: number;
+        packWidthCss: number;
+        packHeightCss: number;
+    } {
+        const rect = game.canvas?.getBoundingClientRect();
+        const rectLeft = rect?.left ?? 0;
+        const rectTop = rect?.top ?? 0;
+        const rectWidth = Math.max(1, rect?.width ?? 1280);
+        const rectHeight = Math.max(1, rect?.height ?? 720);
         const camZ = this.mainCamera?.node.position.z ?? 4.9;
-        const camY = this.mainCamera?.node.position.y ?? -0.06;
         const fovRad = ((this.mainCamera?.fov ?? 45) * Math.PI) / 180;
         const visibleWorldH = 2 * camZ * Math.tan(fovRad * 0.5);
-        const packH = this.packView?.dims.height ?? 2.0;
-        const packScreenH = h * (packH / visibleWorldH);
-        const pixelsPerUnit = h / visibleWorldH;
-        const packCenterUiX = w * 0.5 + this.lastPackPos[0] * pixelsPerUnit;
-        const packCenterUiY = h * 0.5 + (this.lastPackPos[1] - camY) * pixelsPerUnit + packScreenH * 0.02;
+        const pxToWorld = visibleWorldH / rectHeight;
+        const dims = this.packView?.dims ?? DEFAULT_PACK_DIMENSIONS;
+        const packHeightCss = dims.height / pxToWorld;
+        const packWidthCss = packHeightCss * (dims.width / dims.height);
+        return {
+            rectLeft,
+            rectTop,
+            rectWidth,
+            rectHeight,
+            visibleWorldH,
+            pxToWorld,
+            packWidthCss,
+            packHeightCss,
+        };
+    }
+
+    private updatePointerFromClient(clientX: number, clientY: number): void {
+        const m = this.getPackLayoutCssMetrics();
+        const nx = Math.max(-1, Math.min(1, ((clientX - m.rectLeft) / m.rectWidth) * 2 - 1));
+        const ny = Math.max(-1, Math.min(1, ((clientY - m.rectTop) / m.rectHeight) * 2 - 1));
+
+        const uiTrans = this.node.getComponent(UITransform);
+        const uiW = uiTrans?.width || 1280;
+        const uiH = uiTrans?.height || 720;
+        const camY = this.mainCamera?.node.position.y ?? -0.06;
+        const packH = (this.packView?.dims ?? DEFAULT_PACK_DIMENSIONS).height;
+        const packScreenUiH = uiH * (packH / m.visibleWorldH);
+        const pixelsPerUnit = uiH / m.visibleWorldH;
+
+        const uiX = ((clientX - m.rectLeft) / m.rectWidth) * uiW;
+        const uiY = (1 - (clientY - m.rectTop) / m.rectHeight) * uiH;
+        const packCenterUiX = uiW * 0.5 + this.lastPackPos[0] * pixelsPerUnit;
+        const packCenterUiY = uiH * 0.5 + (this.lastPackPos[1] - camY) * pixelsPerUnit + packScreenUiH * 0.02;
 
         this.pointer.nx = nx;
         this.pointer.ny = ny;
-        this.pointer.relX = (uiX - packCenterUiX) / packScreenH;
-        // Cocos UI Y is bottom-up; relY uses CSS +down convention
-        this.pointer.relY = (packCenterUiY - uiY) / packScreenH;
+        this.pointer.relX = (uiX - packCenterUiX) / packScreenUiH;
+        this.pointer.relY = (packCenterUiY - uiY) / packScreenUiH;
         this.pointer.inside = true;
     }
 
-    private buildDebugUi(): void {
+    private isClientPointOverUi(clientX: number, clientY: number): boolean {
+        const rect = game.canvas?.getBoundingClientRect();
+        if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+        const uiTrans = this.node.getComponent(UITransform);
+        const uiW = uiTrans?.width || 1280;
+        const uiH = uiTrans?.height || 720;
+        const uiX = ((clientX - rect.left) / rect.width) * uiW;
+        const uiY = (1 - (clientY - rect.top) / rect.height) * uiH;
+        this.tmpVec2.set(uiX, uiY);
+
+        for (let i = 0; i < this.interactiveUiTargets.length; i++) {
+            const t = this.interactiveUiTargets[i];
+            if (!t.node.activeInHierarchy) continue;
+            if (t.ui.getBoundingBoxToWorld().contains(this.tmpVec2)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 3D ray-plane hit test matching original expanded `.grab-zone`
+     * (`styles.css:1032`: `inset: -24px -16px -8px; border-radius: 14px`) in Pack local space.
+     */
+    private hitTestPack(clientX: number, clientY: number): boolean {
+        if (!this.packView || !this.mainCamera || !this.lastPackVisible || this.motion.getStageState() === 'open') {
+            return false;
+        }
+        const m = this.getPackLayoutCssMetrics();
+        const u = (clientX - m.rectLeft) / m.rectWidth;
+        const vTopDown = (clientY - m.rectTop) / m.rectHeight;
+        if (u < 0 || u > 1 || vTopDown < 0 || vTopDown > 1) return false;
+
+        const camW = this.mainCamera.camera?.width || m.rectWidth;
+        const camH = this.mainCamera.camera?.height || m.rectHeight;
+        this.mainCamera.screenPointToRay(u * camW, (1 - vTopDown) * camH, this.tmpRay);
+
+        Mat4.invert(this.tmpInvWorld, this.packView.root.worldMatrix);
+        Vec3.transformMat4(this.tmpLocalO, this.tmpRay.o, this.tmpInvWorld);
+        Vec3.transformMat4Normal(this.tmpLocalD, this.tmpRay.d, this.tmpInvWorld);
+
+        if (Math.abs(this.tmpLocalD.z) < 1e-6) return false;
+        const frontZ = this.packView.dims.depth * 0.5;
+        const t = (frontZ - this.tmpLocalO.z) / this.tmpLocalD.z;
+        if (t <= 0) return false;
+
+        const hx = this.tmpLocalO.x + this.tmpLocalD.x * t;
+        const hy = this.tmpLocalO.y + this.tmpLocalD.y * t;
+
+        const padX = 16 * m.pxToWorld;
+        const padTop = 24 * m.pxToWorld;
+        const padBot = 8 * m.pxToWorld;
+        const radius = 14 * m.pxToWorld;
+
+        const halfBaseW = this.packView.dims.width * 0.5;
+        const halfBaseH = this.packView.dims.height * 0.5;
+        const minX = -halfBaseW - padX;
+        const maxX = halfBaseW + padX;
+        const minY = -halfBaseH - padBot;
+        const maxY = halfBaseH + padTop;
+        if (hx < minX || hx > maxX || hy < minY || hy > maxY) return false;
+
+        const cy = (padTop - padBot) * 0.5;
+        const halfW = (maxX - minX) * 0.5;
+        const halfH = (maxY - minY) * 0.5;
+        const qx = Math.max(0, Math.abs(hx) - (halfW - radius));
+        const qy = Math.max(0, Math.abs(hy - cy) - (halfH - radius));
+        return qx * qx + qy * qy <= radius * radius + 1e-6;
+    }
+
+    private getPackGrabClientBounds(): {
+        left: number;
+        right: number;
+        top: number;
+        bottom: number;
+        width: number;
+        height: number;
+        centerX: number;
+        centerY: number;
+    } | null {
+        if (!this.packView || !this.mainCamera) return null;
+        const m = this.getPackLayoutCssMetrics();
+        const camW = this.mainCamera.camera?.width || m.rectWidth;
+        const camH = this.mainCamera.camera?.height || m.rectHeight;
+        this.packView.root.getWorldPosition(this.tmpWorldCenter);
+        this.mainCamera.worldToScreen(this.tmpWorldCenter, this.tmpLocalO);
+        const centerX = m.rectLeft + (this.tmpLocalO.x / camW) * m.rectWidth;
+        const centerY = m.rectTop + (1 - this.tmpLocalO.y / camH) * m.rectHeight;
+        const w = m.packWidthCss;
+        const h = m.packHeightCss;
+        return {
+            left: centerX - w * 0.5,
+            right: centerX + w * 0.5,
+            top: centerY - h * 0.5,
+            bottom: centerY + h * 0.5,
+            width: w,
+            height: h,
+            centerX,
+            centerY,
+        };
+    }
+
+    private buildUi(): void {
         const controls = new Node('PrototypeControls');
         controls.layer = Layers.Enum.UI_2D;
         controls.parent = this.node;
-        const ctrlTrans = controls.addComponent(UITransform);
-        ctrlTrans.setContentSize(1280, 720);
+        controls.addComponent(UITransform).setContentSize(1280, 720);
         const ctrlWidget = controls.addComponent(Widget);
         ctrlWidget.isAlignTop = ctrlWidget.isAlignBottom = ctrlWidget.isAlignLeft = ctrlWidget.isAlignRight = true;
         ctrlWidget.top = ctrlWidget.bottom = ctrlWidget.left = ctrlWidget.right = 0;
 
-        // Top-left header + live baseline metrics
+        // Top-left header + live telemetry
         const topPanel = new Node('TopStatus');
         topPanel.layer = Layers.Enum.UI_2D;
         topPanel.parent = controls;
@@ -600,11 +950,42 @@ export class PackPrototypeController extends Component {
         topW.top = 14;
         topW.left = 18;
 
-        this.statusLabel = this.makeText(topPanel, 'Status', 'PRISM · S2.1 Pack Prototype', 0, 14, 22, 'left');
-        this.statsLabel = this.makeText(topPanel, 'Stats', 'FPS: -- | DC: --', 0, -16, 16, 'left');
+        this.statusLabel = this.makeText(topPanel, 'Status', 'PRISM · Pack Prototype', 0, 14, 20, 'left');
+        this.statsLabel = this.makeText(topPanel, 'Stats', 'FPS: --', 0, -16, 14, 'left');
 
-        // Bottom dock (compact 4-row controls aligned safely for desktop & mobile viewports)
+        // Top-right compact actions for Formal Mode (New Pack & Debug panel toggle)
+        const topActions = new Node('TopActions');
+        topActions.layer = Layers.Enum.UI_2D;
+        topActions.parent = controls;
+        topActions.addComponent(UITransform).setContentSize(220, 42);
+        const actionsW = topActions.addComponent(Widget);
+        actionsW.isAlignTop = true;
+        actionsW.isAlignRight = true;
+        actionsW.top = 14;
+        actionsW.right = 18;
+
+        this.makeButton(topActions, 'NewPackTopBtn', -54, 0, 96, 32, 'New Pack', () => {
+            this.resetTear();
+        });
+        const dbgBtn = this.makeButton(topActions, 'DebugToggleBtn', 54, 0, 96, 32, 'Debug: OFF', () => {
+            this.setDebugPanelVisible(!this.debugPanelVisible);
+        });
+        this.debugToggleLabel = dbgBtn.label;
+
+        // Concise Formal Mode operation hint at bottom
+        const hintPanel = new Node('HintPanel');
+        hintPanel.layer = Layers.Enum.UI_2D;
+        hintPanel.parent = controls;
+        hintPanel.addComponent(UITransform).setContentSize(540, 36);
+        const hintW = hintPanel.addComponent(Widget);
+        hintW.isAlignBottom = true;
+        hintW.isAlignHorizontalCenter = true;
+        hintW.bottom = 18;
+        this.hintLabel = this.makeText(hintPanel, 'HintLabel', '按住卡包拖动撕开 · 点击直接拆封', 0, 0, 15, 'center');
+
+        // Collapsible 4-row Debug Dock (hidden by default in Formal Mode per INT-10)
         const dock = new Node('ControlsDock');
+        this.dockNode = dock;
         dock.layer = Layers.Enum.UI_2D;
         dock.parent = controls;
         dock.addComponent(UITransform).setContentSize(760, 176);
@@ -645,10 +1026,7 @@ export class PackPrototypeController extends Component {
         this.lightBtnLabel = lightBtn.label;
 
         this.makeButton(dock, 'IntroBtn', -62, row2Y, 90, 32, 'Intro', () => {
-            this.viewMode = 'interactive';
-            this.packView?.regenerateCreases();
-            this.motion.triggerIntro(this.reducedMotion);
-            this.refreshUiLabels();
+            this.resetTear();
         });
 
         const views: Array<{ mode: PackViewMode; label: string; x: number }> = [
@@ -671,7 +1049,7 @@ export class PackPrototypeController extends Component {
         });
         this.motionBtnLabel = motionBtn.label;
 
-        // Row 3: S2.2.2 Tear Geometry & Slice Controls
+        // Row 3: Tear Geometry & Slice Controls
         const row3Y = -16;
         this.makeButton(dock, 'TearMinusBtn', -336, row3Y, 64, 32, 'Tear -', () => {
             this.stepTearProgress(-0.1);
@@ -681,6 +1059,7 @@ export class PackPrototypeController extends Component {
         });
 
         const dirBtn = this.makeButton(dock, 'TearDirBtn', -182, row3Y, 92, 32, 'Dir: LTR', () => {
+            this.tearInteraction.endDrag(undefined, 'reset', this.motion);
             this.tearSequence.setDirection(this.tearSequence.getDirection() === 1 ? -1 : 1);
             this.syncTearImmediate(true);
         });
@@ -709,15 +1088,17 @@ export class PackPrototypeController extends Component {
             this.regenerateTearLine();
         });
 
-        // Row 4: S2.2.2 Curl Demo, Pause, Pull/Breeze, Strip Offset, Finish & Reset
+        // Row 4: Curl Demo, Pause, Pull/Breeze, Strip Offset, Finish & Reset
         const row4Y = -56;
         this.makeButton(dock, 'SlowDemoBtn', -306, row4Y, 84, 32, 'Slow', () => {
+            this.tearInteraction.endDrag(undefined, 'reset', this.motion);
             this.packView?.setPackVisible(true);
             this.packView?.resetStripAttachment();
             this.tearSequence.startAutoDemo('slow');
             this.refreshUiLabels();
         });
         this.makeButton(dock, 'FastDemoBtn', -216, row4Y, 84, 32, 'Fast', () => {
+            this.tearInteraction.endDrag(undefined, 'reset', this.motion);
             this.packView?.setPackVisible(true);
             this.packView?.resetStripAttachment();
             this.tearSequence.startAutoDemo('fast');
@@ -750,6 +1131,16 @@ export class PackPrototypeController extends Component {
         this.makeButton(dock, 'ResetTearBtn', 288, row4Y, 96, 32, 'Reset', () => {
             this.resetTear();
         });
+
+        this.setDebugPanelVisible(false);
+    }
+
+    private setDebugPanelVisible(visible: boolean): void {
+        this.debugPanelVisible = visible;
+        if (this.dockNode) {
+            this.dockNode.active = visible;
+        }
+        this.refreshUiLabels();
     }
 
     private setLightMode(mode: StageLightMode): void {
@@ -763,6 +1154,25 @@ export class PackPrototypeController extends Component {
         this.refreshUiLabels();
     }
 
+    private refreshHintLabel(): void {
+        if (!this.hintLabel) return;
+        this.hintLabel.node.active = !this.debugPanelVisible;
+        if (this.debugPanelVisible) return;
+
+        const stage = this.motion.getStageState();
+        const fb = this.tearInteraction.getFeedback();
+        if (stage === 'open') {
+            this.hintLabel.string = '卡包已拆封 · 点击右上角 New Pack 再开一包';
+        } else if (fb.tearing || fb.autoCompleting) {
+            this.hintLabel.string = '';
+        } else if (this.tearSequence.p.to > 0) {
+            this.hintLabel.string = '继续拖动或点击封口完成拆封';
+        } else {
+            this.hintLabel.string = '按住卡包拖动撕开 · 点击直接拆封';
+        }
+        this.hintLabel.color = this.lightMode === 'dark' ? new Color(210, 224, 216, 235) : new Color(36, 44, 40, 235);
+    }
+
     private refreshUiLabels(): void {
         const isGod = this.packView?.getGodPack() ?? false;
         const theme = this.packView?.getTheme();
@@ -774,6 +1184,9 @@ export class PackPrototypeController extends Component {
         }
         if (this.statsLabel) {
             this.statsLabel.color = this.lightMode === 'dark' ? new Color(200, 215, 206, 255) : new Color(64, 72, 68, 255);
+        }
+        if (this.debugToggleLabel) {
+            this.debugToggleLabel.string = this.debugPanelVisible ? 'Debug: ON' : 'Debug: OFF';
         }
         if (this.godBtnLabel) {
             this.godBtnLabel.string = isGod ? 'God: ON' : 'God: OFF';
@@ -810,6 +1223,7 @@ export class PackPrototypeController extends Component {
         for (const [mode, bg] of this.viewButtons.entries()) {
             this.paintButtonBg(bg, 64, 32, mode === this.viewMode);
         }
+        this.refreshHintLabel();
     }
 
     private refreshStatsLabel(): void {
@@ -821,7 +1235,8 @@ export class PackPrototypeController extends Component {
         const dirTag = this.tearSequence.getDirection() === 1 ? 'LTR' : 'RTL';
         const meshMs = dyn ? dyn.meshUpdateMs.toFixed(1) : '0.0';
         const locked = dyn ? dyn.lockedSliceCount : 0;
-        this.statsLabel.string = `FPS: ${this.measuredFps} (${this.measuredFrameMs.toFixed(1)}ms) | DC: ${drawCalls} | M: ${meshCount} | ${pct}% ${dirTag} S${this.sliceCount} L${locked} (${meshMs}ms)`;
+        const stage = this.motion.getStageState().toUpperCase();
+        this.statsLabel.string = `FPS: ${this.measuredFps} (${this.measuredFrameMs.toFixed(1)}ms) | DC: ${drawCalls} | M: ${meshCount} | ${stage} ${pct}% ${dirTag} S${this.sliceCount} L${locked} (${meshMs}ms)`;
     }
 
     private syncTearImmediate(forceRebuild = false): void {
@@ -842,6 +1257,7 @@ export class PackPrototypeController extends Component {
             this.reducedMotion ? 0 : 1,
             forceRebuild,
         );
+        this.tearDirty = false;
         this.lastStripPos = seqState.stripPosition;
         this.lastPackFallOffsetY = seqState.packFallOffsetY;
         this.lastPackVisible = seqState.packVisible;
@@ -851,6 +1267,7 @@ export class PackPrototypeController extends Component {
 
     private stepTearProgress(delta: number): void {
         if (this.tearSequence.isBurstActive()) return;
+        this.tearInteraction.endDrag(undefined, 'reset', this.motion);
         const next = Math.max(0, Math.min(1, Number((this.tearSequence.p.to + delta).toFixed(2))));
         this.tearSequence.setProgress(next, false);
         this.syncTearImmediate(false);
@@ -871,7 +1288,9 @@ export class PackPrototypeController extends Component {
 
     private triggerFinishDemo(): boolean {
         if (!this.packView) return false;
-        const canvasH = this.node.getComponent(UITransform)?.height || 720;
+        this.tearInteraction.endDrag(undefined, 'reset', this.motion);
+        this.motion.setStageOpen();
+        const canvasH = game.canvas?.getBoundingClientRect().height || 720;
         const fired = this.tearSequence.triggerFinish(this.reducedMotion, canvasH);
         if (fired) {
             this.pendingJustBurst = !this.reducedMotion;
@@ -885,13 +1304,16 @@ export class PackPrototypeController extends Component {
 
     private resetTear(): void {
         this.pendingJustBurst = false;
+        this.tearDirty = false;
+        this.tearInteraction.reset();
         this.tearSequence.reset();
-        this.motion.triggerIntro(true);
+        this.motion.triggerIntro(this.reducedMotion);
         this.stripInspectMode = 'in-place';
         this.tearContour = generateTearLine();
         if (this.packView) {
             this.packView.setPackVisible(true);
             this.packView.resetStripAttachment();
+            this.packView.resetMascotFeedback();
         }
         if (this.shadowNode) {
             this.shadowNode.active = true;
@@ -917,7 +1339,7 @@ export class PackPrototypeController extends Component {
         node.parent = parent;
         node.setPosition(x, y, 0);
         const ui = node.addComponent(UITransform);
-        ui.setContentSize(500, size + 12);
+        ui.setContentSize(520, size + 12);
         if (align === 'left') {
             ui.setAnchorPoint(0, 0.5);
             node.setPosition(-250, y, 0);
@@ -945,11 +1367,13 @@ export class PackPrototypeController extends Component {
         node.layer = Layers.Enum.UI_2D;
         node.parent = parent;
         node.setPosition(x, y, 0);
-        node.addComponent(UITransform).setContentSize(w, h);
+        const ui = node.addComponent(UITransform);
+        ui.setContentSize(w, h);
         const bg = node.addComponent(Graphics);
         this.paintButtonBg(bg, w, h, false);
         node.addComponent(Button);
         node.on(Button.EventType.CLICK, onClick, this);
+        this.interactiveUiTargets.push({ node, ui });
 
         const lblNode = new Node(`${name}_Label`);
         lblNode.layer = Layers.Enum.UI_2D;
@@ -1001,11 +1425,18 @@ export class PackPrototypeController extends Component {
                 this.reducedMotion = enabled;
                 this.refreshUiLabels();
             },
+            setDebugPanelVisible: (visible: boolean) => {
+                this.setDebugPanelVisible(visible);
+            },
+            setOnPackOpened: (cb: (() => void) | null) => {
+                this.externalOnPackOpened = cb;
+            },
+            hitTestClientPoint: (clientX: number, clientY: number) => this.hitTestPack(clientX, clientY),
+            getPackGrabClientBounds: () => this.getPackGrabClientBounds(),
             replayIntro: () => {
                 this.viewMode = 'interactive';
                 this.packView?.regenerateCreases();
-                this.motion.triggerIntro(this.reducedMotion);
-                this.refreshUiLabels();
+                this.resetTear();
             },
             setPointerNormalized: (nx: number, ny: number, inside: boolean) => {
                 this.pointer.nx = nx;
@@ -1023,6 +1454,7 @@ export class PackPrototypeController extends Component {
                 this.pointer.inside = inside;
             },
             setTearState: (progress: number, direction?: TearDirection, inspectMode?: StripInspectMode, instant = true) => {
+                this.tearInteraction.endDrag(undefined, 'reset', this.motion);
                 if (this.tearSequence.isBurstActive()) {
                     this.resetTear();
                 }
@@ -1049,6 +1481,7 @@ export class PackPrototypeController extends Component {
                 this.refreshUiLabels();
             },
             startAutoDemo: (mode: 'slow' | 'fast') => {
+                this.tearInteraction.endDrag(undefined, 'reset', this.motion);
                 this.packView?.setPackVisible(true);
                 this.packView?.resetStripAttachment();
                 this.tearSequence.startAutoDemo(mode);
@@ -1068,6 +1501,24 @@ export class PackPrototypeController extends Component {
             resetTear: () => {
                 this.resetTear();
             },
+            getInteractionState: () => {
+                const session = this.tearInteraction.getDragSession();
+                return {
+                    stageState: this.motion.getStageState(),
+                    isDragging: this.tearInteraction.isDragging(),
+                    dragMoved: this.tearInteraction.hasMovedDrag(),
+                    pointerId: session ? session.pointerId : null,
+                    pTo: Number(this.tearSequence.p.to.toFixed(5)),
+                    pX: Number(this.tearSequence.p.x.toFixed(5)),
+                    direction: this.tearSequence.getDirection(),
+                    feedback: this.tearInteraction.getFeedback(),
+                    squeezeX: Number(this.motion.squeezeSpring.x.toFixed(4)),
+                    verticalTugCss: Number(this.lastVerticalTugCss.toFixed(2)),
+                    packScale: this.lastPackScale,
+                    debugPanelVisible: this.debugPanelVisible,
+                    completeCount: this.tearSequence.getCompleteCount(),
+                };
+            },
             getStats: () => {
                 const dyn = this.packView?.getDynamicStats();
                 return {
@@ -1084,6 +1535,7 @@ export class PackPrototypeController extends Component {
                     eulerDeg: this.lastPoseEuler,
                     pupilOffset: this.lastPupilOffset,
                     eyeScaleY: this.lastEyeScaleY,
+                    packScale: this.lastPackScale,
                     tearProgress: dyn?.tearProgress ?? this.tearSequence.p.x,
                     tearDirection: dyn?.tearDirection ?? this.tearSequence.getDirection(),
                     sliceCount: dyn?.sliceCount ?? this.sliceCount,
@@ -1103,6 +1555,9 @@ export class PackPrototypeController extends Component {
                     completeCount: this.tearSequence.getCompleteCount(),
                     packFallOffsetY: Number(this.lastPackFallOffsetY.toFixed(4)),
                     stripPosition: this.lastStripPos,
+                    dragMoved: this.tearInteraction.hasMovedDrag(),
+                    feedback: this.tearInteraction.getFeedback(),
+                    debugPanelVisible: this.debugPanelVisible,
                 };
             },
         };

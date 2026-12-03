@@ -26,6 +26,7 @@ export interface TearVertex {
 export interface TearContour97 {
     vertices: TearVertex[];
     curlTightness: number;
+    revision: number;
 }
 
 export interface CutPolylineSample {
@@ -94,7 +95,7 @@ export function generateTearLine(rng: () => number = Math.random): TearContour97
         vertices[i] = vert;
     }
 
-    return { vertices, curlTightness };
+    return { vertices, curlTightness, revision: 1 };
 }
 
 /**
@@ -111,7 +112,8 @@ export function tearYAt(contour: TearContour97, xPercent: number): number {
 
 /**
  * Bends only the un-torn vertices ahead of `pivotIdx`, leaving `pivotIdx` and all
- * passed vertices untouched (`main.js:515-521`).
+ * passed vertices untouched (`main.js:515-521`). Increments `contour.revision`
+ * so view caches detect in-place steering updates reliably.
  */
 export function steerRemainingTear(
     contour: TearContour97,
@@ -126,6 +128,7 @@ export function steerRemainingTear(
         const dist = (Math.abs(i - pivotIdx) * 100) / TEAR_SEGMENTS;
         applyVertexBend(contour.vertices[i], pivotBend + steerSlope * dist);
     }
+    contour.revision += 1;
 }
 
 /**
@@ -134,6 +137,7 @@ export function steerRemainingTear(
 export function cloneTearContour(contour: TearContour97): TearContour97 {
     return {
         curlTightness: contour.curlTightness,
+        revision: contour.revision,
         vertices: contour.vertices.map((v) => ({ ...v })),
     };
 }

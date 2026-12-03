@@ -603,3 +603,25 @@ function appendSawtoothSealCap(
         }
     }
 }
+
+export const UINT16_MAX_INDEX = 65535;
+
+/**
+ * Validates that a mesh's vertex count and index elements stay within WebGL 16-bit
+ * (`Uint16Array`) index limits (`0 .. 65535`) so indices never silently overflow.
+ */
+export function assertUint16MeshBounds(
+    vertexCount: number,
+    indices: readonly number[],
+    meshName = 'DynamicPackMesh',
+): void {
+    if (vertexCount > UINT16_MAX_INDEX + 1) {
+        throw new RangeError(`${meshName}: vertexCount ${vertexCount} exceeds Uint16 limit (${UINT16_MAX_INDEX + 1})`);
+    }
+    for (let i = 0; i < indices.length; i++) {
+        const idx = indices[i];
+        if (!Number.isInteger(idx) || idx < 0 || idx > UINT16_MAX_INDEX || idx >= vertexCount) {
+            throw new RangeError(`${meshName}: invalid index[${i}]=${idx} for vertexCount=${vertexCount}`);
+        }
+    }
+}

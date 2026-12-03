@@ -1,5 +1,5 @@
 import { Material, Mesh, MeshRenderer, Node, Vec3, primitives, utils } from 'cc';
-import type { RawMeshData } from '../../core/pack/PackGeometry';
+import { type RawMeshData, UINT16_MAX_INDEX, assertUint16MeshBounds } from '../../core/pack/PackGeometry';
 
 /**
  * Reusable pre-allocated dynamic Mesh wrapper backed by Cocos Creator 3.8.8's
@@ -66,8 +66,13 @@ export class DynamicPackMesh {
             return;
         }
 
+        assertUint16MeshBounds(vertCount, raw.indices, this.node.name);
+
         if (vertCount > this.maxVertices || idxCount > this.maxIndices) {
             while (this.maxVertices < vertCount) this.maxVertices *= 2;
+            if (this.maxVertices > UINT16_MAX_INDEX + 1) {
+                this.maxVertices = UINT16_MAX_INDEX + 1;
+            }
             while (this.maxIndices < idxCount) this.maxIndices *= 2;
             this.posBuffer = new Float32Array(this.maxVertices * 3);
             this.normBuffer = new Float32Array(this.maxVertices * 3);

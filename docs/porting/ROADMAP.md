@@ -3,8 +3,9 @@
 - S1.1（工程基础初始化）：PASS — 独立工程、规则基线、原站基础参考媒体、独立测试说明及双 Web 发布构建验证已完成（见 `docs/reports/PRISM-S1.1-report.md`）；未完成的专项测试已延后至对应开发阶段。
 - S1.2（OhMyGame 接入）：SKIPPED — 已确认主动跳过，不再依赖该工具。
 - S2.1（卡包三维表现开发）：PASS（含 S2.1.1 吉祥物单 Quad 着色器合成修复与 S2.1.2 几何闭合收尾；见 `docs/reports/PRISM-S2.1-report.md`、`docs/reports/PRISM-S2.1.1-report.md`、`docs/reports/PRISM-S2.1.2-report.md`）。
-- S2.2.1（动态撕裂几何开发）：COMPLETED（待验收） — 已完成纯 TS 97 点撕裂轮廓与转向算法、动态互补 Body / TearStrip / Foil Lining / BackCenterFin / SideGusset / Foil Lip 网格、`DynamicPackMesh` GPU 更新封装、`pouch-tear-lip.effect`、调测界面及核心单测/双 Web 构建/无头 WebGL 连续扫掠与压力验证（见 `docs/reports/PRISM-S2.2.1-report.md`）。
-- S2.2.2–S2.x：待 S2.2.1 验收通过后依次推进撕条卷曲与拖拽手势、深度排序、卡牌全息材质、Ribbon 与粒子组合及音频输入。
+- S2.2.1（动态撕裂几何开发）：PASS — 已完成纯 TS 97 点撕裂轮廓与转向算法、动态互补 Body / TearStrip / Foil Lining / BackCenterFin / SideGusset / Foil Lip 网格、`DynamicPackMesh` GPU 更新封装、`pouch-tear-lip.effect`、调测界面及核心单测/双 Web 构建/无头 WebGL 验证（见 `docs/reports/PRISM-S2.2.1-report.md`，含 S2.2.2 同步文档修订）。
+- S2.2.2（封条三维卷曲与脱离动画）：COMPLETED（待验收） — 已完成 8/12 分段连续铰链卷曲矩阵、银色铝箔内衬与卷曲明暗、切片锁定与动态网格性能优化、撕条整体弹簧姿态、飞离与空袋反冲下落动画、单测及双 Web 实机连续验证（见 `docs/reports/PRISM-S2.2.2-report.md`）。
+- S2.2.3–S2.x：待 S2.2.2 验收通过后依次推进正式拖拽与命中区域、深度排序、卡牌全息材质、Ribbon 与粒子组合及音频输入。
 - S3：纯 TS 抽卡、保底、收藏、弹簧和几何完整集成；以原源码和可控随机源覆盖边界。
 - S4：整合主玩法闭环和 UI。
 - S5：平台、真机和性能验证。

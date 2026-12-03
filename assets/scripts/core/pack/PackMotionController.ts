@@ -142,11 +142,40 @@ export class PackMotionController {
         this.packPose.rz.x = -16;
     }
 
+    /**
+     * Subtle recoil/rattle kick during active tear progression (`main.js:2093-2094`).
+     */
+    public applyTearKick(dyWorld: number, drzCocosDeg: number): void {
+        this.packPose.y.v += dyWorld;
+        this.packPose.rz.v += drzCocosDeg;
+    }
+
+    /**
+     * Triggers the exact burst recoil on `triggerPackBurst` (`main.js:1745-1766`):
+     * - Smoothly zero `rx` / `ry` with `response = 0.3`
+     * - Downward recoil velocity impulse (`+320 px/s` CSS -> `-320 * pxToWorld` Cocos)
+     * - Rotational snap impulse (`rz.v -= dir * 40` CSS -> `+dir * 40` Cocos)
+     */
+    public enterBurstRecoil(direction: 1 | -1, pxToWorld: number): void {
+        this.packPose.rx.configure(0.3, 0.28);
+        this.packPose.ry.configure(0.3, 0.28);
+        this.packPose.rx.to = 0;
+        this.packPose.ry.to = 0;
+        this.packPose.y.v += -320 * pxToWorld;
+        this.packPose.rz.v += direction * 40;
+    }
+
+    /** Sets rotational tilt target during post-burst bag drop (`main.js:2165`). */
+    public setBurstFallRotation(direction: 1 | -1): void {
+        this.packPose.rz.to = -direction * 9;
+    }
+
     public update(
         dt: number,
         pointer: PointerInputState,
         viewMode: PackViewMode = 'interactive',
         reducedMotion = false,
+        burstActive = false,
     ): PackMotionFrameState {
         const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(0.05, dt) : 0;
         this.clockSec += safeDt;
@@ -161,7 +190,13 @@ export class PackMotionController {
         const motionScale = reducedMotion ? 0 : 1;
         const tiltFactor = reducedMotion ? 0.5 : 1;
 
-        if (viewMode === 'interactive') {
+        if (burstActive) {
+            // Keep rx/ry returning to 0 while packFall overrides rz.to (`main.js:1747-1748, 2165`)
+            this.packPose.x.to = 0;
+            this.packPose.y.to = 0;
+            this.packPose.rx.to = 0;
+            this.packPose.ry.to = 0;
+        } else if (viewMode === 'interactive') {
             const nx = pointer.inside ? clamp(pointer.nx, -1, 1) : 0;
             const ny = pointer.inside ? clamp(pointer.ny, -1, 1) : 0;
 

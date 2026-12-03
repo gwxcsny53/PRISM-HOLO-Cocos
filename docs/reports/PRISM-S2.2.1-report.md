@@ -23,9 +23,9 @@ S2.2.1 在 S2.1、S2.1.1（单 Quad 合成吉祥物）和 S2.1.2（几何闭合�
 
 ### 2.1 TGE-01：97 点撕裂轮廓与转向算法（[TearGeometry.ts](file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/pack/TearGeometry.ts)）
 - **数据结构**：导出 `TEAR_SEGMENTS = 96`、`TEAR_VERTEX_COUNT = 97`、`TearDirection = 1 | -1`、`TearVertex`（`xPercent`, `yPercent`, `baseY`, `microTooth`, `lipWidth`, `bendOffset`）与 `TearContour97`，并在 [PackGeometry.ts](file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/pack/PackGeometry.ts) 重新导出同一契约以避免类型分裂。
-- **`generateTearLine(rng?)`**：严格对照原项目 `src/main.js:451-505`（6.5% 斜率偏置、正弦大波与中波、62%/27% 纤维锐峰、锯齿微颤动 `microTooth`、`lipWidth = 0.6 + random * 0.72` 与 `curlTightness`），并保留最终 `yPercent = clamp(baseY + bendOffset, 8.0, 19.5) + microTooth`（相加后不再二次 clamp）。
-- **`tearYAt(contour, uPercent)` & `steerRemainingTear(contour, steerSlope, progress, dir)`**：对照 `src/main.js:507-526`，按 `dir = 1`（LTR）与 `dir = -1`（RTL）对未撕区前 15 个顶点使用 `(1 - dist/15)^1.3` 平滑衰减速转向，再重新应用弯曲偏移。
-- **共享切口折线**：`buildCutPolyline` 与 `evalCutPolyline` 生成全网格唯一的单调切口折线采样，确保所有表面复用同一边界，消除 T-junction 与裂缝。
+- **`generateTearLine(rng?)`**：严格对照原项目 `src/main.js:485-507`（`curlTightness = rand(0.7, 1.38)`、`slope = rand(-7.0, 7.0)`、`arch = rand(-2.8, 2.8)`、`waveFreq = rand(1.6, 3.4)`、`waveAmp = rand(0.3, 1.05)`、`startY = rand(10.6, 13.8)`；游走漂移 `drift` 每步 `rand(-0.24, 0.24)` 且 `5%` 概率叠加 `rand(-1.4, 1.4)` 并夹紧于 `[-2.1, 2.1]`；微齿 `microTooth = rand(-0.4, 0.4) + (rng < 0.14 ? rand(-1.15, 1.15) : 0)`；断茬宽度 `lipWidth = rng < 0.12 ? rand(1.2, 2.05) : rand(0.36, 1.08)`），并保留最终 `yPercent = clamp(baseY + bendOffset, 8.0, 19.5) + microTooth`（相加后不再二次 clamp）。
+- **`tearYAt(contour, uPercent)` & `steerRemainingTear(contour, steerSlope, progress, dir)`**：对照 `src/main.js:509-521`，以 `pivotIdx = clamp(round((dir > 0 ? progress : 1 - progress) * 96), 0, 96)` 为支点，按 `dir = 1`（LTR）与 `dir = -1`（RTL）遍历全部未撕区顶点 `i`，依距支点水平百分比距离 `dist = abs(i - pivotIdx) * 100 / 96` 对弯曲偏移量线性叠加 `pivotBend + steerSlope * dist`，再通过 `applyVertexBend` 更新。
+- **共享切口折线**：`buildCutPolyline` 与 `evalCutPolyline` 生成各网格共用的单调切口折线采样，尽量减少切口边界不对齐和缝隙风险（全量封闭连接边拓扑验证将在后续切片与卷曲阶段继续完善）。
 
 ### 2.2 TGE-02 ~ TGE-05：动态互补网格构建（[TearMeshBuilder.ts](file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/pack/TearMeshBuilder.ts)）
 - **网格拆分与互补性**：`buildTearMeshBundle` 在 `progress <= 1e-5` 时保持 S2.1.2 原始整包几何（仅 `bodyFront`, `bodyBack`, `bodySides` 非空，其余 7 个动态子网返回空数组）；`progress > 0` 时输出 10 组互补网格：
@@ -100,8 +100,8 @@ S2.2.1 在 S2.1、S2.1.1（单 Quad 合成吉祥物）和 S2.1.2（几何闭合�
 | :--- | :--- | :--- | :--- |
 | **TGE-A01** | 纯 TS 97 点撕裂轮廓与原 `main.js:451-527` 对等，无引擎依赖 | `tear-geometry.test.mjs` 全通过；静态无 `cc`/`DOM`/`window` 引用 | **PASS** |
 | **TGE-A02** | 相同 RNG 种子产生完全一致的 97 点轮廓与属性 | `tear-geometry.test.mjs` 同种子逐字段全等断言 | **PASS** |
-| **TGE-A03** | LTR / RTL 转向算法仅作用于未撕侧并平滑衰减 | `tear-geometry.test.mjs` + 实机 `cocos-tear-steered.png` / `rtl-50.png` 视觉确认 | **PASS** |
-| **TGE-A04** | Body 与 TearStrip 网格互补、面积守恒、零 T-junction、零退化面 | `tear-geometry.test.mjs`（198 种组合零异常，40+ 切口重合点）；实机无裂缝 | **PASS** |
+| **TGE-A03** | LTR / RTL 转向算法仅作用于未撕侧并线性递推弯曲量 | `tear-geometry.test.mjs` + 实机 `cocos-tear-steered.png` / `rtl-50.png` 视觉确认 | **PASS** |
+| **TGE-A04** | Body 与 TearStrip 网格互补、面积守恒、共有切口对齐与零退化面 | `tear-geometry.test.mjs`（198 种组合零异常，40+ 切口重合点）；实机无可见裂缝 | **PASS** |
 | **TGE-A05** | 正背面 UV 保持 `uFront + uBack = 1` 且印刷不镜像 | `tear-geometry.test.mjs` 校验 + `cocos-tear-back-50.png` 背面文字与条码正常 | **PASS** |
 | **TGE-A06** | 背部中封鳍片随撕裂进度与轮廓精确裁剪，保持 `-Z` 外向法线 | `tear-geometry.test.mjs` + `cocos-tear-back-50.png` 鳍片干净断口 | **PASS** |
 | **TGE-A07** | 侧壁（Side Gusset）仅截断被撕侧，不留悬空残片且平顺过渡 | `tear-geometry.test.mjs` + `cocos-tear-side-50.png` 实机侧面检查 | **PASS** |
@@ -121,3 +121,10 @@ S2.2.1 在 S2.1、S2.1.1（单 Quad 合成吉祥物）和 S2.1.2（几何闭合�
 2. **已知限制与性能备注**：
    - 在软件光栅无头 SwiftShader 环境下全量重建 `16×40` 网格平均耗时 `16.39ms`（100% 时 10 个子网共计 `62,350` 顶点 / `96,420` 索引，均在 `Uint16` 65535 上限以内）。在桌面/手机真实硬件上将显著更快；若 S2.2.2 拖拽帧预算需要进一步压缩，可在未撕区保持与上一帧相同行裁剪区间时跳过底层未变化行重组。
    - 本次仅完成 S2.2.1，停止于本阶段。原参考仓库 `F:\proj\prism-holo-pack` `git diff --exit-code` 为空（未做任何修改）。
+
+---
+
+## 8. 修订说明（S2.2.2 审查同步修正）
+
+- 依据 `src/main.js:485-521` 与 [TearGeometry.ts](file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/pack/TearGeometry.ts) 实际源码，更正第 2.1 节与 `TGE-A03` 中关于 `generateTearLine`（`drift` 5% 阶跃与随机范围）、`lipWidth`（12% 概率 `1.2..2.05` / 其余 `0.36..1.08`）以及 `steerRemainingTear`（全剩余顶点线性 `dist` 叠加而非前 15 顶点指数衰减）的文字描述。
+- 将 `buildCutPolyline` / `TGE-A04` 对接缝与 T-junction 的表述修正为基于实测重合点与面积守恒的边界减少策略，避免未证明全量拓扑封闭前的绝对化措辞。

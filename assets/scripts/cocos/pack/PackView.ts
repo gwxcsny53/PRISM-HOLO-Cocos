@@ -1,4 +1,4 @@
-import { Color, EffectAsset, Material, Mesh, MeshRenderer, Node, Texture2D, Vec3, Vec4, primitives, utils } from 'cc';
+import { Color, EffectAsset, Material, Mesh, MeshRenderer, Node, Texture2D, Vec3, Vec4, utils } from 'cc';
 import {
     DEFAULT_PACK_DIMENSIONS,
     type PackDimensions,
@@ -13,13 +13,20 @@ import {
     hexToRgb01,
 } from '../../core/pack/PackThemeData';
 import {
+    type TearCurlFrameState,
+    type TearSliceCount,
+    computeTearCurlState,
+} from '../../core/pack/TearCurlController';
+import {
     type TearContour97,
     type TearDirection,
     generateTearLine,
 } from '../../core/pack/TearGeometry';
-import { buildTearMeshBundle } from '../../core/pack/TearMeshBuilder';
+import { buildTearBodyMeshes } from '../../core/pack/TearMeshBuilder';
+import type { TearSequenceFrameState } from '../../core/pack/TearSequenceController';
 import { DynamicPackMesh } from './DynamicPackMesh';
 import { PackPrintBuilder } from './PackPrintBuilder';
+import { TearStripView } from './TearStripView';
 
 /**
  * Builds a single quad facing `+Z` using our unified UV convention:
@@ -54,13 +61,22 @@ function createUiUvQuadMesh(width: number, height: number): Mesh {
 }
 
 export type StripInspectMode = 'in-place' | 'separate';
+export type TearCurlMode = 'curl' | 'flat';
 
 export interface PackDynamicMeshStats {
     meshUpdateMs: number;
+    cpuGeomMs: number;
+    gpuUploadMs: number;
+    curlMatrixMs: number;
+    uploadedMeshCount: number;
+    lockedSliceCount: number;
+    visibleSliceCount: number;
     totalVertices: number;
     totalIndices: number;
     tearProgress: number;
     tearDirection: TearDirection;
+    sliceCount: TearSliceCount;
+    curlMode: TearCurlMode;
     stripInspectMode: StripInspectMode;
 }
 
@@ -72,13 +88,13 @@ export interface PackViewAssets {
 }
 
 /**
- * Cocos 3D view for the booster pack: dynamic tearable Front / Back (with center fin) /
- * continuous Side Gussets, complementary TearStrip + Silver Lining + Foil Lips,
- * and a single-quad shader-composited Mascot rig (body + drop shadow + eyes + mouth).
+ * Cocos 3D view for the booster pack: optimized lower-cached dynamic Body meshes,
+ * 8/12-slice curled TearStripView with lock caching and fly-off detachment,
+ * and single-quad shader-composited Mascot rig.
  */
 export class PackView {
     public readonly root: Node;
-    public readonly stripRoot: Node;
+    public readonly bodyRoot: Node;
     public readonly dims: PackDimensions = DEFAULT_PACK_DIMENSIONS;
 
     private frontMat: Material;
@@ -86,7 +102,6 @@ export class PackView {
     private sideMat: Material;
     private mascotMat: Material;
     private lipMat: Material;
-    private liningMat: Material;
 
     private frontPrintTex: Texture2D;
     private backPrintTex: Texture2D;
@@ -99,14 +114,9 @@ export class PackView {
     private readonly bodySidesMesh: DynamicPackMesh;
     private readonly bodyLipFrontMesh: DynamicPackMesh;
     private readonly bodyLipBackMesh: DynamicPackMesh;
+    private readonly bodyMeshes: DynamicPackMesh[] = [];
 
-    private readonly stripFrontMesh: DynamicPackMesh;
-    private readonly stripLiningMesh: DynamicPackMesh;
-    private readonly stripBackMesh: DynamicPackMesh;
-    private readonly stripSidesMesh: DynamicPackMesh;
-    private readonly stripLipFrontMesh: DynamicPackMesh;
-
-    private readonly dynamicMeshes: DynamicPackMesh[] = [];
+    private readonly tearStripView: TearStripView;
     private readonly createdMeshes: Mesh[] = [];
 
     // Scratch vectors to avoid per-frame object allocations
@@ -120,25 +130,31 @@ export class PackView {
     private readonly tmpShadowColor = new Vec4();
     private readonly tmpModeParams = new Vec4();
     private readonly tmpLipModeParams = new Vec4(0, 0, 0, 0);
-    private readonly tmpLiningModeParams = new Vec4(1, 0, 0, 0);
 
     private themeIndex = 2; // VIOLET default
     private isGodPack = false;
 
     private tearContour: TearContour97 = generateTearLine();
+    private lastContourRevision = -1;
     private tearProgress = 0;
     private tearDirection: TearDirection = 1;
+    private sliceCount: TearSliceCount = 12;
+    private curlMode: TearCurlMode = 'curl';
     private stripInspectMode: StripInspectMode = 'in-place';
-    private lastMeshUpdateMs = 0;
-    private totalDynamicVertices = 0;
-    private totalDynamicIndices = 0;
+    private glintX = 0;
+
+    private lastBodyCpuMs = 0;
+    private lastBodyGpuMs = 0;
+    private lastBodyUploadedCount = 0;
+    private lastCurlMatrixMs = 0;
+    private totalBodyVertices = 0;
+    private totalBodyIndices = 0;
 
     constructor(parent: Node, assets: PackViewAssets) {
         this.root = new Node('PackRoot');
         this.root.parent = parent;
-
-        this.stripRoot = new Node('TearStripRoot');
-        this.stripRoot.parent = this.root;
+        this.bodyRoot = new Node('PackBodyRoot');
+        this.bodyRoot.parent = this.root;
 
         // Pre-bake per-pack textures once (never per frame)
         this.creaseTex = PackPrintBuilder.buildCreaseMap();
@@ -148,46 +164,43 @@ export class PackView {
         this.frontPrintTex = PackPrintBuilder.buildFrontPrint(initTheme, this.isGodPack);
         this.backPrintTex = PackPrintBuilder.buildBackPrint(this.isGodPack);
 
-        // Initialize foil, lip/lining & single-quad composite mascot materials
+        // Initialize materials
         this.frontMat = this.createFoilMaterial(assets.foilEffect, false, false, this.frontPrintTex);
         this.backMat = this.createFoilMaterial(assets.foilEffect, true, false, this.backPrintTex);
         this.sideMat = this.createFoilMaterial(assets.foilEffect, false, true, this.frontPrintTex);
         this.mascotMat = this.createCompositeMascotMaterial(assets.mascotEffect, assets.mascotTexture);
-        this.lipMat = this.createLipMaterial(assets.lipEffect, false);
-        this.liningMat = this.createLipMaterial(assets.lipEffect, true);
+        this.lipMat = this.createLipMaterial(assets.lipEffect);
 
-        // Build pre-allocated dynamic meshes for Body & TearStrip
-        this.bodyFrontMesh = new DynamicPackMesh(this.root, 'BodyFront', this.frontMat, 28000, 42000);
-        this.bodyBackMesh = new DynamicPackMesh(this.root, 'BodyBack', this.backMat, 28000, 42000);
-        this.bodySidesMesh = new DynamicPackMesh(this.root, 'BodySides', this.sideMat, 2048, 8192);
-        this.bodyLipFrontMesh = new DynamicPackMesh(this.root, 'BodyLipFront', this.lipMat, 2500, 4500);
-        this.bodyLipBackMesh = new DynamicPackMesh(this.root, 'BodyLipBack', this.lipMat, 2500, 4500);
+        // Build pre-allocated dynamic meshes for Pouch Body (vertex reuse cuts peak verts to ~2.5k)
+        this.bodyFrontMesh = new DynamicPackMesh(this.bodyRoot, 'BodyFront', this.frontMat, 8192, 24000);
+        this.bodyBackMesh = new DynamicPackMesh(this.bodyRoot, 'BodyBack', this.backMat, 8192, 24000);
+        this.bodySidesMesh = new DynamicPackMesh(this.bodyRoot, 'BodySides', this.sideMat, 2048, 8192);
+        this.bodyLipFrontMesh = new DynamicPackMesh(this.bodyRoot, 'BodyLipFront', this.lipMat, 1200, 3000);
+        this.bodyLipBackMesh = new DynamicPackMesh(this.bodyRoot, 'BodyLipBack', this.lipMat, 1200, 3000);
 
-        this.stripFrontMesh = new DynamicPackMesh(this.stripRoot, 'StripFront', this.frontMat, 7000, 12000);
-        this.stripLiningMesh = new DynamicPackMesh(this.stripRoot, 'StripLining', this.liningMat, 7000, 12000);
-        this.stripBackMesh = new DynamicPackMesh(this.stripRoot, 'StripBack', this.backMat, 7000, 12000);
-        this.stripSidesMesh = new DynamicPackMesh(this.stripRoot, 'StripSides', this.sideMat, 1500, 4096);
-        this.stripLipFrontMesh = new DynamicPackMesh(this.stripRoot, 'StripLipFront', this.lipMat, 2500, 4500);
-
-        this.dynamicMeshes.push(
+        this.bodyMeshes.push(
             this.bodyFrontMesh,
             this.bodyBackMesh,
             this.bodySidesMesh,
             this.bodyLipFrontMesh,
             this.bodyLipBackMesh,
-            this.stripFrontMesh,
-            this.stripLiningMesh,
-            this.stripBackMesh,
-            this.stripSidesMesh,
-            this.stripLipFrontMesh,
         );
+
+        // Build 12-slice pooled tear strip view (kept under PackRoot to preserve original fly-off screen trajectory)
+        this.tearStripView = new TearStripView(this.root, parent, {
+            foilEffect: assets.foilEffect,
+            lipEffect: assets.lipEffect,
+            creaseTex: this.creaseTex,
+            frontPrintTex: this.frontPrintTex,
+            crimpRatio: this.dims.crimpRatio,
+        });
 
         // Build single composite mascot quad on the front face (`styles.css:839-883`)
         const mascotSize = this.dims.width * 0.78;
         const mascotCenterY = (0.5 - (0.295 + (0.78 * 0.69) * 0.5)) * this.dims.height;
         const surfaceZ = getPillowSurfaceZ(0.5, 0.564, this.dims);
         const mascotNode = new Node('MascotQuad');
-        mascotNode.parent = this.root;
+        mascotNode.parent = this.bodyRoot;
         mascotNode.setPosition(0, mascotCenterY, surfaceZ + 0.012);
 
         const mascotQuad = createUiUvQuadMesh(mascotSize, mascotSize);
@@ -195,7 +208,6 @@ export class PackView {
         this.addQuadRenderer(mascotNode, mascotQuad, this.mascotMat);
 
         this.syncThemeAndPrint(false);
-        this.rebuildTearMeshes(this.tearContour, 0, 1);
     }
 
     public setTheme(index: number): void {
@@ -229,56 +241,124 @@ export class PackView {
         this.backMat.setProperty('creaseMap', this.creaseTex);
     }
 
-    /**
-     * Updates dynamic tear geometry only when contour/progress/direction actually changed.
-     * Changing `inspectMode` alone repositions `TearStripRoot` without regenerating meshes.
-     */
-    public setTearState(
-        contour: TearContour97,
-        progress: number,
-        direction: TearDirection,
-        inspectMode: StripInspectMode = this.stripInspectMode,
-        forceRebuild = false,
-    ): void {
-        const clampedP = Math.max(0, Math.min(1, progress));
-        const geomChanged =
-            forceRebuild ||
-            contour !== this.tearContour ||
-            Math.abs(clampedP - this.tearProgress) > 1e-6 ||
-            direction !== this.tearDirection;
-
-        this.stripInspectMode = inspectMode;
-
-        if (geomChanged) {
-            this.rebuildTearMeshes(contour, clampedP, direction);
-        }
-        this.applyStripInspectTransform();
+    public setPackVisible(visible: boolean): void {
+        this.bodyRoot.active = visible;
     }
 
-    public setStripInspectMode(mode: StripInspectMode): void {
-        if (this.stripInspectMode === mode) return;
-        this.stripInspectMode = mode;
-        this.applyStripInspectTransform();
+    public detachStripForFlight(): void {
+        this.tearStripView.detachForFlight();
+    }
+
+    public resetStripAttachment(): void {
+        this.tearStripView.resetAttachment();
+        this.lastContourRevision = -1;
+        this.tearProgress = -1;
+    }
+
+    public invalidateTearCache(): void {
+        this.tearStripView.invalidateCache();
+        this.lastContourRevision = -1;
+        this.tearProgress = -1;
+    }
+
+    /**
+     * Updates dynamic body meshes (only when `contour`/`revision`/`progress`/`direction` changes),
+     * computes continuous cumulative 8/12-slice hinge curl matrices, and drives `TearStripView`.
+     */
+    public updateTearFrame(
+        contour: TearContour97,
+        seqState: TearSequenceFrameState,
+        sliceCount: TearSliceCount,
+        curlMode: TearCurlMode,
+        inspectMode: StripInspectMode,
+        motionScale = 1,
+        forceRebuild = false,
+    ): TearCurlFrameState {
+        const p = seqState.progress;
+        const dir = seqState.direction;
+
+        this.sliceCount = sliceCount;
+        this.curlMode = curlMode;
+        this.stripInspectMode = inspectMode;
+
+        const bodyChanged =
+            forceRebuild ||
+            contour !== this.tearContour ||
+            contour.revision !== this.lastContourRevision ||
+            Math.abs(p - this.tearProgress) > 1e-7 ||
+            dir !== this.tearDirection;
+
+        if (bodyChanged) {
+            this.rebuildBodyMeshes(contour, p, dir);
+        } else {
+            this.lastBodyCpuMs = 0;
+            this.lastBodyGpuMs = 0;
+            this.lastBodyUploadedCount = 0;
+        }
+
+        const tCurl0 = performance.now();
+        const curlState = computeTearCurlState({
+            contour,
+            progress: p,
+            progressVelocity: seqState.progressVelocity,
+            direction: dir,
+            clockSec: seqState.clockSec,
+            sliceCount,
+            dims: this.dims,
+            motionScale,
+            flatMode: curlMode === 'flat',
+        });
+        const tCurl1 = performance.now();
+        this.lastCurlMatrixMs = Number((tCurl1 - tCurl0).toFixed(3));
+
+        const inspectOffset =
+            inspectMode === 'separate' && p > 1e-5
+                ? { y: 0.24, z: 0.10, rotXDeg: 0 }
+                : null;
+
+        this.tearStripView.update(
+            contour,
+            curlState,
+            seqState,
+            this.dims,
+            this.glintX,
+            inspectOffset,
+        );
+
+        return curlState;
     }
 
     public getDynamicStats(): PackDynamicMeshStats {
+        const stripTel = this.tearStripView.getTelemetry();
+        const cpuGeomMs = Number((this.lastBodyCpuMs + stripTel.cpuGeomMs).toFixed(3));
+        const gpuUploadMs = Number((this.lastBodyGpuMs + stripTel.gpuUploadMs).toFixed(3));
+        const meshUpdateMs = Number((cpuGeomMs + gpuUploadMs + this.lastCurlMatrixMs).toFixed(3));
         return {
-            meshUpdateMs: this.lastMeshUpdateMs,
-            totalVertices: this.totalDynamicVertices,
-            totalIndices: this.totalDynamicIndices,
-            tearProgress: this.tearProgress,
+            meshUpdateMs,
+            cpuGeomMs,
+            gpuUploadMs,
+            curlMatrixMs: this.lastCurlMatrixMs,
+            uploadedMeshCount: this.lastBodyUploadedCount + stripTel.uploadedMeshCount,
+            lockedSliceCount: stripTel.lockedSliceCount,
+            visibleSliceCount: stripTel.visibleSliceCount,
+            totalVertices: this.totalBodyVertices + stripTel.totalVertices,
+            totalIndices: this.totalBodyIndices + stripTel.totalIndices,
+            tearProgress: this.tearProgress < 0 ? 0 : this.tearProgress,
             tearDirection: this.tearDirection,
+            sliceCount: this.sliceCount,
+            curlMode: this.curlMode,
             stripInspectMode: this.stripInspectMode,
         };
     }
 
-    public applyMotionState(state: PackMotionFrameState): void {
-        this.tmpPos.set(state.position[0], state.position[1], state.position[2]);
+    public applyMotionState(state: PackMotionFrameState, fallOffsetY = 0): void {
+        this.tmpPos.set(state.position[0], state.position[1] + fallOffsetY, state.position[2]);
         this.root.setPosition(this.tmpPos);
 
         this.tmpEuler.set(state.eulerDeg[0], state.eulerDeg[1], state.eulerDeg[2]);
         this.root.setRotationFromEuler(this.tmpEuler);
 
+        this.glintX = state.shader.glintX;
         this.tmpFoilParams.set(
             state.shader.glintX,
             state.shader.glintOpacity,
@@ -291,8 +371,7 @@ export class PackView {
         this.tmpLipModeParams.set(0, state.shader.glintX, 0, 0);
         this.lipMat.setProperty('modeParams', this.tmpLipModeParams);
 
-        this.tmpLiningModeParams.set(1, state.shader.glintX, 0, 0);
-        this.liningMat.setProperty('modeParams', this.tmpLiningModeParams);
+        this.tearStripView.syncFoilUniforms(this.tmpFoilParams, this.glintX);
 
         this.tmpHueParams.set(state.shader.hueShift, 0.42, 0.04, 0);
         this.mascotMat.setProperty('hueParams', this.tmpHueParams);
@@ -303,10 +382,10 @@ export class PackView {
 
     public getMeshCount(): number {
         let activeDynamic = 0;
-        for (let i = 0; i < this.dynamicMeshes.length; i++) {
-            if (this.dynamicMeshes[i].getIndexCount() > 0) activeDynamic++;
+        for (let i = 0; i < this.bodyMeshes.length; i++) {
+            if (this.bodyMeshes[i].getIndexCount() > 0) activeDynamic++;
         }
-        return activeDynamic + this.createdMeshes.length;
+        return activeDynamic + this.tearStripView.getActiveMeshCount() + this.createdMeshes.length;
     }
 
     public destroy(): void {
@@ -315,60 +394,53 @@ export class PackView {
         this.sideMat.destroy();
         this.mascotMat.destroy();
         this.lipMat.destroy();
-        this.liningMat.destroy();
         this.frontPrintTex.destroy();
         this.backPrintTex.destroy();
         this.creaseTex.destroy();
         this.eyeTex.destroy();
         this.mouthTex.destroy();
-        for (const dm of this.dynamicMeshes) {
+        for (const dm of this.bodyMeshes) {
             dm.destroy();
         }
+        this.tearStripView.destroy();
         for (const m of this.createdMeshes) {
             m.destroy();
         }
         this.root.destroy();
     }
 
-    private rebuildTearMeshes(contour: TearContour97, progress: number, direction: TearDirection): void {
-        const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    private rebuildBodyMeshes(contour: TearContour97, progress: number, direction: TearDirection): void {
         this.tearContour = contour;
+        this.lastContourRevision = contour.revision;
         this.tearProgress = progress;
         this.tearDirection = direction;
 
-        const bundle = buildTearMeshBundle(contour, progress, direction, this.dims);
-        this.bodyFrontMesh.update(bundle.bodyFront);
-        this.bodyBackMesh.update(bundle.bodyBack);
-        this.bodySidesMesh.update(bundle.bodySides);
-        this.bodyLipFrontMesh.update(bundle.bodyLipFront);
-        this.bodyLipBackMesh.update(bundle.bodyLipBack);
+        const tCpu0 = performance.now();
+        const body = buildTearBodyMeshes(contour, progress, direction, this.dims);
+        const tCpu1 = performance.now();
+        this.lastBodyCpuMs = Number((tCpu1 - tCpu0).toFixed(3));
 
-        this.stripFrontMesh.update(bundle.stripFront);
-        this.stripLiningMesh.update(bundle.stripLining);
-        this.stripBackMesh.update(bundle.stripBack);
-        this.stripSidesMesh.update(bundle.stripSides);
-        this.stripLipFrontMesh.update(bundle.stripLipFront);
+        const tGpu0 = performance.now();
+        this.bodyFrontMesh.update(body.bodyFront);
+        this.bodyBackMesh.update(body.bodyBack);
+        this.bodySidesMesh.update(body.bodySides);
+        this.bodyLipFrontMesh.update(body.bodyLipFront);
+        this.bodyLipBackMesh.update(body.bodyLipBack);
+        const tGpu1 = performance.now();
+        this.lastBodyGpuMs = Number((tGpu1 - tGpu0).toFixed(3));
 
         let verts = 0;
         let idxs = 0;
-        for (let i = 0; i < this.dynamicMeshes.length; i++) {
-            verts += this.dynamicMeshes[i].getVertexCount();
-            idxs += this.dynamicMeshes[i].getIndexCount();
+        let uploaded = 0;
+        const allBody = [body.bodyFront, body.bodyBack, body.bodySides, body.bodyLipFront, body.bodyLipBack];
+        for (let i = 0; i < this.bodyMeshes.length; i++) {
+            verts += this.bodyMeshes[i].getVertexCount();
+            idxs += this.bodyMeshes[i].getIndexCount();
+            if (allBody[i].indices.length > 0) uploaded++;
         }
-        this.totalDynamicVertices = verts;
-        this.totalDynamicIndices = idxs;
-        const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-        this.lastMeshUpdateMs = Number((t1 - t0).toFixed(2));
-    }
-
-    private applyStripInspectTransform(): void {
-        if (this.stripInspectMode === 'separate' && this.tearProgress > 1e-5) {
-            this.stripRoot.setPosition(0, 0.28, 0.14);
-            this.stripRoot.setRotationFromEuler(-14, 0, 0);
-        } else {
-            this.stripRoot.setPosition(0, 0, 0);
-            this.stripRoot.setRotationFromEuler(0, 0, 0);
-        }
+        this.totalBodyVertices = verts;
+        this.totalBodyIndices = idxs;
+        this.lastBodyUploadedCount = uploaded;
     }
 
     private addQuadRenderer(node: Node, mesh: Mesh, mat: Material): void {
@@ -394,10 +466,10 @@ export class PackView {
         return mat;
     }
 
-    private createLipMaterial(effectAsset: EffectAsset, isLining: boolean): Material {
+    private createLipMaterial(effectAsset: EffectAsset): Material {
         const mat = new Material();
         mat.initialize({ effectAsset });
-        mat.setProperty('modeParams', new Vec4(isLining ? 1 : 0, 0, 0, 0));
+        mat.setProperty('modeParams', new Vec4(0, 0, 0, 0));
         return mat;
     }
 
@@ -464,6 +536,16 @@ export class PackView {
             this.tmpModeParams.set(this.isGodPack ? 1 : 0, i === 1 ? 1 : 0, i === 2 ? 1 : 0, this.dims.crimpRatio);
             mat.setProperty('modeParams', this.tmpModeParams);
         }
+
+        this.tmpModeParams.set(this.isGodPack ? 1 : 0, 0, 0, this.dims.crimpRatio);
+        this.tearStripView.syncThemeMaterials(
+            this.tmpBaseColor,
+            this.tmpHighlightColor,
+            this.tmpShadowColor,
+            this.tmpModeParams,
+            this.frontPrintTex,
+            this.creaseTex,
+        );
 
         this.frontMat.setProperty('printMap', this.frontPrintTex);
         this.backMat.setProperty('printMap', this.backPrintTex);

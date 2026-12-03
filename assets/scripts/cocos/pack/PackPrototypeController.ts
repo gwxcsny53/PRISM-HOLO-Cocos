@@ -28,18 +28,26 @@ import {
     utils,
 } from 'cc';
 import {
+    DEFAULT_PACK_DIMENSIONS,
+} from '../../core/pack/PackGeometry';
+import {
     PackMotionController,
     type PackViewMode,
     type PointerInputState,
 } from '../../core/pack/PackMotionController';
 import { PACK_THEMES } from '../../core/pack/PackThemeData';
+import type { TearSliceCount } from '../../core/pack/TearCurlController';
 import {
     type TearContour97,
     type TearDirection,
     generateTearLine,
     steerRemainingTear,
 } from '../../core/pack/TearGeometry';
-import { PackView, type StripInspectMode } from './PackView';
+import {
+    ORIG_PACK_HEIGHT_PX,
+    TearSequenceController,
+} from '../../core/pack/TearSequenceController';
+import { PackView, type StripInspectMode, type TearCurlMode } from './PackView';
 
 function createMulberry32(seed: number): () => number {
     let a = seed >>> 0;
@@ -64,7 +72,13 @@ interface DebugHook {
     setReducedMotion: (enabled: boolean) => void;
     replayIntro: () => void;
     setPointerNormalized: (nx: number, ny: number, inside: boolean) => void;
-    setTearState: (progress: number, direction?: TearDirection, inspectMode?: StripInspectMode) => void;
+    setTearState: (progress: number, direction?: TearDirection, inspectMode?: StripInspectMode, instant?: boolean) => void;
+    setSliceCount: (count: TearSliceCount) => void;
+    setCurlMode: (mode: TearCurlMode) => void;
+    setPullState: (pulling: boolean, zDeg?: number, xDeg?: number) => void;
+    startAutoDemo: (mode: 'slow' | 'fast') => void;
+    setPaused: (paused: boolean) => void;
+    triggerFinish: () => boolean;
     steerTear: (slope: number) => void;
     regenerateTearLine: (seed?: number) => void;
     resetTear: () => void;
@@ -84,10 +98,23 @@ interface DebugHook {
         eyeScaleY: number;
         tearProgress: number;
         tearDirection: TearDirection;
+        sliceCount: TearSliceCount;
+        curlMode: TearCurlMode;
         stripInspectMode: StripInspectMode;
         meshUpdateMs: number;
+        cpuGeomMs: number;
+        gpuUploadMs: number;
+        curlMatrixMs: number;
+        uploadedMeshCount: number;
+        lockedSliceCount: number;
+        visibleSliceCount: number;
         dynamicVertices: number;
         dynamicIndices: number;
+        isFlying: boolean;
+        packVisible: boolean;
+        completeCount: number;
+        packFallOffsetY: number;
+        stripPosition: [number, number, number];
     };
 }
 
@@ -115,9 +142,15 @@ export class PackPrototypeController extends Component {
     private reducedMotion = false;
 
     private tearContour: TearContour97 = generateTearLine();
-    private tearProgress = 0;
-    private tearDirection: TearDirection = 1;
+    private tearSequence = new TearSequenceController();
+    private sliceCount: TearSliceCount = 12;
+    private curlMode: TearCurlMode = 'curl';
     private stripInspectMode: StripInspectMode = 'in-place';
+    private pendingJustBurst = false;
+    private lastStripPos: [number, number, number] = [0, 0, 0];
+    private lastPackFallOffsetY = 0;
+    private lastPackVisible = true;
+    private readonly tmpShadowColor = new Color(255, 255, 255, 255);
 
     private readonly pointer: PointerInputState = {
         nx: 0,
@@ -136,6 +169,10 @@ export class PackPrototypeController extends Component {
     private lightBtnLabel: Label | null = null;
     private motionBtnLabel: Label | null = null;
     private dirBtnLabel: Label | null = null;
+    private sliceBtnLabel: Label | null = null;
+    private curlModeBtnLabel: Label | null = null;
+    private pauseBtnLabel: Label | null = null;
+    private pullBtnLabel: Label | null = null;
     private stripBtnLabel: Label | null = null;
     private themeButtons: Array<{ bg: Graphics; label: Label }> = [];
     private viewButtons: Map<PackViewMode, Graphics> = new Map();
@@ -150,6 +187,12 @@ export class PackPrototypeController extends Component {
     private lastEyeScaleY = 1;
 
     start(): void {
+        const isCoarsePointer =
+            typeof window !== 'undefined' &&
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(pointer: coarse)').matches;
+        this.sliceCount = isCoarsePointer ? 8 : 12;
+
         const scene = this.node.scene;
         const camNode = scene?.getChildByName('MainCamera') ?? scene?.getChildByName('Main Camera') ?? null;
         this.mainCamera = camNode?.getComponent(Camera) ?? null;
@@ -190,20 +233,64 @@ export class PackPrototypeController extends Component {
     update(dt: number): void {
         if (!this.packView) return;
 
-        const state = this.motion.update(dt, this.pointer, this.viewMode, this.reducedMotion);
-        this.packView.applyMotionState(state);
+        const dims = this.packView.dims ?? DEFAULT_PACK_DIMENSIONS;
+        const seqState = this.tearSequence.step(
+            dt,
+            this.tearContour,
+            dims,
+            this.reducedMotion,
+            this.pendingJustBurst,
+        );
+        this.pendingJustBurst = false;
+
+        if (seqState.justBurst && !this.reducedMotion) {
+            this.motion.enterBurstRecoil(seqState.direction, dims.height / ORIG_PACK_HEIGHT_PX);
+        } else if (seqState.packKickDyWorld !== 0 || seqState.packKickDrzCocosDeg !== 0) {
+            this.motion.applyTearKick(seqState.packKickDyWorld, seqState.packKickDrzCocosDeg);
+        }
+        if (seqState.packFalling) {
+            this.motion.setBurstFallRotation(seqState.direction);
+        }
+
+        const state = this.motion.update(
+            dt,
+            this.pointer,
+            this.viewMode,
+            this.reducedMotion,
+            seqState.isBurstActive,
+        );
+
+        this.packView.setPackVisible(seqState.packVisible);
+        this.packView.applyMotionState(state, seqState.packFallOffsetY);
+        this.packView.updateTearFrame(
+            this.tearContour,
+            seqState,
+            this.sliceCount,
+            this.curlMode,
+            this.stripInspectMode,
+            this.reducedMotion ? 0 : 1,
+        );
+
         this.lastPoseEuler = state.eulerDeg;
         this.lastPackPos = state.position;
         this.lastPupilOffset = state.pupilOffset;
         this.lastEyeScaleY = state.eyeScaleY;
+        this.lastStripPos = seqState.stripPosition;
+        this.lastPackFallOffsetY = seqState.packFallOffsetY;
+        this.lastPackVisible = seqState.packVisible;
 
-        // Ground shadow follows pack horizontal drift & hover scale (`main.js:2203-2206`)
+        // Ground shadow follows pack horizontal drift, hover scale & post-burst fade (`main.js:2203-2209`)
         if (this.shadowNode) {
+            this.shadowNode.active = seqState.groundShadowAlpha > 0.01 && seqState.packVisible;
             this.tmpPos.set(state.position[0], -1.14, -0.02);
             this.shadowNode.setPosition(this.tmpPos);
             const s = 1 - state.position[1] * 0.35;
             this.tmpScale.set(s, s, 1);
             this.shadowNode.setScale(this.tmpScale);
+            if (this.shadowMat) {
+                this.tmpShadowColor.a = Math.round(255 * seqState.groundShadowAlpha);
+                this.shadowMat.setProperty('mainColor', this.tmpShadowColor);
+            }
         }
 
         // Periodic stats update (every ~0.4s)
@@ -233,8 +320,8 @@ export class PackPrototypeController extends Component {
                 lipEffect,
                 mascotTexture,
             });
-            this.packView.setTearState(this.tearContour, this.tearProgress, this.tearDirection, this.stripInspectMode, true);
             this.motion.triggerIntro(this.reducedMotion);
+            this.syncTearImmediate(true);
             this.refreshUiLabels();
             this.refreshStatsLabel();
         };
@@ -516,15 +603,15 @@ export class PackPrototypeController extends Component {
         this.statusLabel = this.makeText(topPanel, 'Status', 'PRISM · S2.1 Pack Prototype', 0, 14, 22, 'left');
         this.statsLabel = this.makeText(topPanel, 'Stats', 'FPS: -- | DC: --', 0, -16, 16, 'left');
 
-        // Bottom dock (compact 3-row controls aligned safely for desktop & mobile viewports)
+        // Bottom dock (compact 4-row controls aligned safely for desktop & mobile viewports)
         const dock = new Node('ControlsDock');
         dock.layer = Layers.Enum.UI_2D;
         dock.parent = controls;
-        dock.addComponent(UITransform).setContentSize(760, 136);
+        dock.addComponent(UITransform).setContentSize(760, 176);
         const dockW = dock.addComponent(Widget);
         dockW.isAlignBottom = true;
         dockW.isAlignHorizontalCenter = true;
-        dockW.bottom = 12;
+        dockW.bottom = 10;
         const canvasW = this.node.getComponent(UITransform)?.width || 1280;
         if (canvasW < 780) {
             const s = Math.max(0.46, (canvasW - 16) / 760);
@@ -532,7 +619,7 @@ export class PackPrototypeController extends Component {
         }
 
         // Row 1: 6 Themes
-        const row1Y = 44;
+        const row1Y = 64;
         const themeSpacing = 98;
         const themeStartX = -((PACK_THEMES.length - 1) * themeSpacing) * 0.5;
         this.themeButtons = PACK_THEMES.map((t, idx) => {
@@ -544,7 +631,7 @@ export class PackPrototypeController extends Component {
         });
 
         // Row 2: God Pack, Stage Light, Replay Intro, Views, Reduced Motion
-        const row2Y = 4;
+        const row2Y = 24;
         const godBtn = this.makeButton(dock, 'GodPackBtn', -265, row2Y, 96, 32, 'God: OFF', () => {
             if (!this.packView) return;
             this.packView.setGodPack(!this.packView.getGodPack());
@@ -584,8 +671,8 @@ export class PackPrototypeController extends Component {
         });
         this.motionBtnLabel = motionBtn.label;
 
-        // Row 3: S2.2.1 Dynamic Tear Inspection Controls
-        const row3Y = -36;
+        // Row 3: S2.2.2 Tear Geometry & Slice Controls
+        const row3Y = -16;
         this.makeButton(dock, 'TearMinusBtn', -336, row3Y, 64, 32, 'Tear -', () => {
             this.stepTearProgress(-0.1);
         });
@@ -594,31 +681,73 @@ export class PackPrototypeController extends Component {
         });
 
         const dirBtn = this.makeButton(dock, 'TearDirBtn', -182, row3Y, 92, 32, 'Dir: LTR', () => {
-            this.tearDirection = this.tearDirection === 1 ? -1 : 1;
-            this.applyTearState(true);
+            this.tearSequence.setDirection(this.tearSequence.getDirection() === 1 ? -1 : 1);
+            this.syncTearImmediate(true);
         });
         this.dirBtnLabel = dirBtn.label;
 
-        this.makeButton(dock, 'NewLineBtn', -86, row3Y, 88, 32, 'NewLine', () => {
+        const sliceBtn = this.makeButton(dock, 'SliceCountBtn', -84, row3Y, 92, 32, 'Slices: 12', () => {
+            this.sliceCount = this.sliceCount === 12 ? 8 : 12;
+            this.packView?.invalidateTearCache();
+            this.syncTearImmediate(false);
+        });
+        this.sliceBtnLabel = sliceBtn.label;
+
+        const curlModeBtn = this.makeButton(dock, 'CurlModeBtn', 14, row3Y, 92, 32, 'Mode: Curl', () => {
+            this.curlMode = this.curlMode === 'curl' ? 'flat' : 'curl';
+            this.syncTearImmediate(false);
+        });
+        this.curlModeBtnLabel = curlModeBtn.label;
+
+        this.makeButton(dock, 'SteerMinusBtn', 104, row3Y, 76, 32, 'Steer -', () => {
+            this.steerTear(-0.05);
+        });
+        this.makeButton(dock, 'SteerPlusBtn', 186, row3Y, 76, 32, 'Steer +', () => {
+            this.steerTear(0.05);
+        });
+        this.makeButton(dock, 'NewLineBtn', 284, row3Y, 108, 32, 'NewLine', () => {
             this.regenerateTearLine();
         });
 
-        this.makeButton(dock, 'SteerMinusBtn', 4, row3Y, 80, 32, 'Steer -', () => {
-            this.steerTear(-0.05);
+        // Row 4: S2.2.2 Curl Demo, Pause, Pull/Breeze, Strip Offset, Finish & Reset
+        const row4Y = -56;
+        this.makeButton(dock, 'SlowDemoBtn', -306, row4Y, 84, 32, 'Slow', () => {
+            this.packView?.setPackVisible(true);
+            this.packView?.resetStripAttachment();
+            this.tearSequence.startAutoDemo('slow');
+            this.refreshUiLabels();
         });
-        this.makeButton(dock, 'SteerPlusBtn', 90, row3Y, 80, 32, 'Steer +', () => {
-            this.steerTear(0.05);
+        this.makeButton(dock, 'FastDemoBtn', -216, row4Y, 84, 32, 'Fast', () => {
+            this.packView?.setPackVisible(true);
+            this.packView?.resetStripAttachment();
+            this.tearSequence.startAutoDemo('fast');
+            this.refreshUiLabels();
         });
 
-        const stripBtn = this.makeButton(dock, 'StripModeBtn', 188, row3Y, 104, 32, 'Strip: In', () => {
-            this.stripInspectMode = this.stripInspectMode === 'in-place' ? 'separate' : 'in-place';
-            this.packView?.setStripInspectMode(this.stripInspectMode);
+        const pauseBtn = this.makeButton(dock, 'PauseBtn', -122, row4Y, 92, 32, 'Pause', () => {
+            this.tearSequence.setPaused(!this.tearSequence.isPaused());
             this.refreshUiLabels();
-            this.refreshStatsLabel();
+        });
+        this.pauseBtnLabel = pauseBtn.label;
+
+        const pullBtn = this.makeButton(dock, 'PullBtn', -22, row4Y, 96, 32, 'Pull: Off', () => {
+            const nextPull = !this.tearSequence.getIsPulling();
+            this.tearSequence.setPullState(nextPull);
+            this.refreshUiLabels();
+        });
+        this.pullBtnLabel = pullBtn.label;
+
+        const stripBtn = this.makeButton(dock, 'StripModeBtn', 82, row4Y, 96, 32, 'Strip: In', () => {
+            this.stripInspectMode = this.stripInspectMode === 'in-place' ? 'separate' : 'in-place';
+            this.syncTearImmediate(false);
         });
         this.stripBtnLabel = stripBtn.label;
 
-        this.makeButton(dock, 'ResetTearBtn', 292, row3Y, 88, 32, 'Reset', () => {
+        this.makeButton(dock, 'FinishBtn', 184, row4Y, 92, 32, 'Finish', () => {
+            this.triggerFinishDemo();
+        });
+
+        this.makeButton(dock, 'ResetTearBtn', 288, row4Y, 96, 32, 'Reset', () => {
             this.resetTear();
         });
     }
@@ -656,7 +785,19 @@ export class PackPrototypeController extends Component {
             this.motionBtnLabel.string = this.reducedMotion ? 'Motion: Min' : 'Motion: Full';
         }
         if (this.dirBtnLabel) {
-            this.dirBtnLabel.string = this.tearDirection === 1 ? 'Dir: LTR' : 'Dir: RTL';
+            this.dirBtnLabel.string = this.tearSequence.getDirection() === 1 ? 'Dir: LTR' : 'Dir: RTL';
+        }
+        if (this.sliceBtnLabel) {
+            this.sliceBtnLabel.string = `Slices: ${this.sliceCount}`;
+        }
+        if (this.curlModeBtnLabel) {
+            this.curlModeBtnLabel.string = this.curlMode === 'curl' ? 'Mode: Curl' : 'Mode: Flat';
+        }
+        if (this.pauseBtnLabel) {
+            this.pauseBtnLabel.string = this.tearSequence.isPaused() ? 'Resume' : 'Pause';
+        }
+        if (this.pullBtnLabel) {
+            this.pullBtnLabel.string = this.tearSequence.getIsPulling() ? 'Pull: ON' : 'Pull: Off';
         }
         if (this.stripBtnLabel) {
             this.stripBtnLabel.string = this.stripInspectMode === 'in-place' ? 'Strip: In' : 'Strip: Sep';
@@ -676,46 +817,90 @@ export class PackPrototypeController extends Component {
         const drawCalls = director.root?.device?.numDrawCalls ?? 0;
         const meshCount = this.packView?.getMeshCount() ?? 0;
         const dyn = this.packView?.getDynamicStats();
-        const pct = Math.round(this.tearProgress * 100);
-        const dirTag = this.tearDirection === 1 ? 'LTR' : 'RTL';
+        const pct = Math.round(this.tearSequence.p.x * 100);
+        const dirTag = this.tearSequence.getDirection() === 1 ? 'LTR' : 'RTL';
         const meshMs = dyn ? dyn.meshUpdateMs.toFixed(1) : '0.0';
-        this.statsLabel.string = `FPS: ${this.measuredFps} (${this.measuredFrameMs.toFixed(1)}ms) | DC: ${drawCalls} | Meshes: ${meshCount} | Tear: ${pct}% ${dirTag} (${meshMs}ms)`;
+        const locked = dyn ? dyn.lockedSliceCount : 0;
+        this.statsLabel.string = `FPS: ${this.measuredFps} (${this.measuredFrameMs.toFixed(1)}ms) | DC: ${drawCalls} | M: ${meshCount} | ${pct}% ${dirTag} S${this.sliceCount} L${locked} (${meshMs}ms)`;
     }
 
-    private applyTearState(forceRebuild = false): void {
-        this.packView?.setTearState(
+    private syncTearImmediate(forceRebuild = false): void {
+        if (!this.packView) {
+            this.refreshUiLabels();
+            this.refreshStatsLabel();
+            return;
+        }
+        const dims = this.packView.dims ?? DEFAULT_PACK_DIMENSIONS;
+        const seqState = this.tearSequence.step(0, this.tearContour, dims, this.reducedMotion, false);
+        this.packView.setPackVisible(seqState.packVisible);
+        this.packView.updateTearFrame(
             this.tearContour,
-            this.tearProgress,
-            this.tearDirection,
+            seqState,
+            this.sliceCount,
+            this.curlMode,
             this.stripInspectMode,
+            this.reducedMotion ? 0 : 1,
             forceRebuild,
         );
+        this.lastStripPos = seqState.stripPosition;
+        this.lastPackFallOffsetY = seqState.packFallOffsetY;
+        this.lastPackVisible = seqState.packVisible;
         this.refreshUiLabels();
         this.refreshStatsLabel();
     }
 
     private stepTearProgress(delta: number): void {
-        const next = Math.max(0, Math.min(1, Number((this.tearProgress + delta).toFixed(2))));
-        this.tearProgress = next;
-        this.applyTearState(false);
+        if (this.tearSequence.isBurstActive()) return;
+        const next = Math.max(0, Math.min(1, Number((this.tearSequence.p.to + delta).toFixed(2))));
+        this.tearSequence.setProgress(next, false);
+        this.syncTearImmediate(false);
     }
 
     private steerTear(slope: number): void {
-        steerRemainingTear(this.tearContour, slope, Math.max(0.05, this.tearProgress), this.tearDirection);
-        this.applyTearState(true);
+        const p = Math.max(0.05, this.tearSequence.p.x);
+        steerRemainingTear(this.tearContour, slope, p, this.tearSequence.getDirection());
+        this.syncTearImmediate(true);
     }
 
     private regenerateTearLine(seed?: number): void {
         const rng = typeof seed === 'number' ? createMulberry32(seed) : undefined;
         this.tearContour = generateTearLine(rng);
-        this.applyTearState(true);
+        this.packView?.invalidateTearCache();
+        this.syncTearImmediate(true);
+    }
+
+    private triggerFinishDemo(): boolean {
+        if (!this.packView) return false;
+        const canvasH = this.node.getComponent(UITransform)?.height || 720;
+        const fired = this.tearSequence.triggerFinish(this.reducedMotion, canvasH);
+        if (fired) {
+            this.pendingJustBurst = !this.reducedMotion;
+            if (this.reducedMotion) {
+                this.packView.setPackVisible(false);
+            }
+            this.syncTearImmediate(false);
+        }
+        return fired;
     }
 
     private resetTear(): void {
-        this.tearProgress = 0;
+        this.pendingJustBurst = false;
+        this.tearSequence.reset();
+        this.motion.triggerIntro(true);
         this.stripInspectMode = 'in-place';
         this.tearContour = generateTearLine();
-        this.applyTearState(true);
+        if (this.packView) {
+            this.packView.setPackVisible(true);
+            this.packView.resetStripAttachment();
+        }
+        if (this.shadowNode) {
+            this.shadowNode.active = true;
+            if (this.shadowMat) {
+                this.tmpShadowColor.a = 255;
+                this.shadowMat.setProperty('mainColor', this.tmpShadowColor);
+            }
+        }
+        this.syncTearImmediate(true);
     }
 
     private makeText(
@@ -837,16 +1022,43 @@ export class PackPrototypeController extends Component {
                 this.pointer.relY = (ny * h * 0.5) / packScreenH;
                 this.pointer.inside = inside;
             },
-            setTearState: (progress: number, direction?: TearDirection, inspectMode?: StripInspectMode) => {
-                this.tearProgress = Math.max(0, Math.min(1, progress));
+            setTearState: (progress: number, direction?: TearDirection, inspectMode?: StripInspectMode, instant = true) => {
+                if (this.tearSequence.isBurstActive()) {
+                    this.resetTear();
+                }
                 if (direction === 1 || direction === -1) {
-                    this.tearDirection = direction;
+                    this.tearSequence.setDirection(direction);
                 }
                 if (inspectMode === 'in-place' || inspectMode === 'separate') {
                     this.stripInspectMode = inspectMode;
                 }
-                this.applyTearState(false);
+                this.tearSequence.setProgress(progress, instant);
+                this.syncTearImmediate(false);
             },
+            setSliceCount: (count: TearSliceCount) => {
+                this.sliceCount = count === 8 ? 8 : 12;
+                this.packView?.invalidateTearCache();
+                this.syncTearImmediate(false);
+            },
+            setCurlMode: (mode: TearCurlMode) => {
+                this.curlMode = mode === 'flat' ? 'flat' : 'curl';
+                this.syncTearImmediate(false);
+            },
+            setPullState: (pulling: boolean, zDeg?: number, xDeg?: number) => {
+                this.tearSequence.setPullState(pulling, zDeg, xDeg);
+                this.refreshUiLabels();
+            },
+            startAutoDemo: (mode: 'slow' | 'fast') => {
+                this.packView?.setPackVisible(true);
+                this.packView?.resetStripAttachment();
+                this.tearSequence.startAutoDemo(mode);
+                this.refreshUiLabels();
+            },
+            setPaused: (paused: boolean) => {
+                this.tearSequence.setPaused(paused);
+                this.refreshUiLabels();
+            },
+            triggerFinish: () => this.triggerFinishDemo(),
             steerTear: (slope: number) => {
                 this.steerTear(slope);
             },
@@ -872,12 +1084,25 @@ export class PackPrototypeController extends Component {
                     eulerDeg: this.lastPoseEuler,
                     pupilOffset: this.lastPupilOffset,
                     eyeScaleY: this.lastEyeScaleY,
-                    tearProgress: dyn?.tearProgress ?? this.tearProgress,
-                    tearDirection: dyn?.tearDirection ?? this.tearDirection,
+                    tearProgress: dyn?.tearProgress ?? this.tearSequence.p.x,
+                    tearDirection: dyn?.tearDirection ?? this.tearSequence.getDirection(),
+                    sliceCount: dyn?.sliceCount ?? this.sliceCount,
+                    curlMode: dyn?.curlMode ?? this.curlMode,
                     stripInspectMode: dyn?.stripInspectMode ?? this.stripInspectMode,
                     meshUpdateMs: dyn?.meshUpdateMs ?? 0,
+                    cpuGeomMs: dyn?.cpuGeomMs ?? 0,
+                    gpuUploadMs: dyn?.gpuUploadMs ?? 0,
+                    curlMatrixMs: dyn?.curlMatrixMs ?? 0,
+                    uploadedMeshCount: dyn?.uploadedMeshCount ?? 0,
+                    lockedSliceCount: dyn?.lockedSliceCount ?? 0,
+                    visibleSliceCount: dyn?.visibleSliceCount ?? 0,
                     dynamicVertices: dyn?.totalVertices ?? 0,
                     dynamicIndices: dyn?.totalIndices ?? 0,
+                    isFlying: this.tearSequence.isFlying(),
+                    packVisible: this.lastPackVisible,
+                    completeCount: this.tearSequence.getCompleteCount(),
+                    packFallOffsetY: Number(this.lastPackFallOffsetY.toFixed(4)),
+                    stripPosition: this.lastStripPos,
                 };
             },
         };

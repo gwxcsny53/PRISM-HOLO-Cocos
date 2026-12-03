@@ -3,10 +3,13 @@ import {
     CARD_BACK_COPY,
     CARD_BACK_GRADIENT,
     type CardDefinition,
+    type CardFoilVariant,
+    FOIL_VARIANT_LABELS,
     type LinearGradientSpec,
     type RadialGradientSpec,
     hexToRgb01,
 } from '../../core/card/CardData';
+import { HOLO_REFERENCE_CARD_WIDTH_PX } from '../../core/card/CardHoloData';
 
 function createCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
     const canvas = document.createElement('canvas');
@@ -19,11 +22,20 @@ function createCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRendering
     return [canvas, ctx];
 }
 
-function canvasToTexture(canvas: HTMLCanvasElement, existing?: Texture2D): Texture2D {
+function canvasToTexture(
+    canvas: HTMLCanvasElement,
+    existing?: Texture2D,
+    repeat = false,
+    useMipmaps = false,
+): Texture2D {
     const tex = existing ?? new Texture2D();
     tex.image = new ImageAsset(canvas);
     tex.setFilters(Texture2D.Filter.LINEAR, Texture2D.Filter.LINEAR);
-    tex.setWrapMode(Texture2D.WrapMode.CLAMP_TO_EDGE, Texture2D.WrapMode.CLAMP_TO_EDGE);
+    tex.setMipFilter(useMipmaps ? Texture2D.Filter.LINEAR : Texture2D.Filter.NONE);
+    tex.setWrapMode(
+        repeat ? Texture2D.WrapMode.REPEAT : Texture2D.WrapMode.CLAMP_TO_EDGE,
+        repeat ? Texture2D.WrapMode.REPEAT : Texture2D.WrapMode.CLAMP_TO_EDGE,
+    );
     return tex;
 }
 
@@ -49,10 +61,6 @@ function drawRoundedRectPath(
     ctx.closePath();
 }
 
-/**
- * Converts a CSS linear-gradient angle (`0deg = bottom->top`, `90deg = left->right`,
- * `180deg = top->bottom`) into exact box endpoints in Canvas 2D coordinates.
- */
 function createCssLinearGradient(
     ctx: CanvasRenderingContext2D,
     x: number,
@@ -79,9 +87,6 @@ function createCssLinearGradient(
     return grad;
 }
 
-/**
- * Renders a CSS `radial-gradient(rx% ry% at cx% cy%, ...)` ellipse inside the target box.
- */
 function fillEllipticalRadialGradient(
     ctx: CanvasRenderingContext2D,
     boxX: number,
@@ -144,9 +149,9 @@ function drawImageSourceToCanvas(
 ): boolean {
     if (!src) return false;
     if (
-        typeof HTMLImageElement !== 'undefined' && src instanceof HTMLImageElement ||
-        typeof HTMLCanvasElement !== 'undefined' && src instanceof HTMLCanvasElement ||
-        typeof ImageBitmap !== 'undefined' && src instanceof ImageBitmap
+        (typeof HTMLImageElement !== 'undefined' && src instanceof HTMLImageElement) ||
+        (typeof HTMLCanvasElement !== 'undefined' && src instanceof HTMLCanvasElement) ||
+        (typeof ImageBitmap !== 'undefined' && src instanceof ImageBitmap)
     ) {
         ctx.drawImage(src, dx, dy, dw, dh);
         return true;
@@ -164,218 +169,404 @@ function drawImageSourceToCanvas(
     return false;
 }
 
+/** Deterministic periodic value noise hash on integer lattice `[0, period)`. */
+function periodicHash(ix: number, iy: number, period: number, seed: number): number {
+    const wx = ((ix % period) + period) % period;
+    const wy = ((iy % period) + period) % period;
+    let h = Math.imul(wx + 374761393, 668265263) ^ Math.imul(wy + 1274126177, 2246822519) ^ Math.imul(seed, 3266489917);
+    h = (h ^ (h >>> 13)) | 0;
+    h = Math.imul(h, 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+}
+
+function samplePeriodicNoise(u: number, v: number, period: number, seed: number): number {
+    const x = u * period;
+    const y = v * period;
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    const fx = x - ix;
+    const fy = y - iy;
+    const sx = fx * fx * (3 - 2 * fx);
+    const sy = fy * fy * (3 - 2 * fy);
+    const a = periodicHash(ix, iy, period, seed);
+    const b = periodicHash(ix + 1, iy, period, seed);
+    const c = periodicHash(ix, iy + 1, period, seed);
+    const d = periodicHash(ix + 1, iy + 1, period, seed);
+    return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
+}
+
+function drawBaseFrameAndWindow(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    card: CardDefinition,
+): void {
+    // 1. Metallic Card Frame gradient
+    ctx.fillStyle = createCssLinearGradient(ctx, 0, 0, w, h, card.frameGradient);
+    ctx.fillRect(0, 0, w, h);
+
+    // Optional inset gold rim for Secret Rare (`styles.css:1537-1538`)
+    if (card.hasGoldInnerFrame) {
+        ctx.save();
+        const pad = Math.max(2, w * 0.006);
+        drawRoundedRectPath(ctx, pad, pad, w - pad * 2, h - pad * 2, w * 0.052 - pad);
+        ctx.strokeStyle = 'rgba(255, 214, 122, 0.72)';
+        ctx.lineWidth = Math.max(3, w * 0.0055);
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    // 2. Inner bevel frame (`styles.css:1227-1235`)
+    const bevelX = w * 0.038;
+    const bevelY = h * 0.028;
+    const bevelW = w - bevelX * 2;
+    const bevelH = h - bevelY * 2;
+    const bevelR = w * 0.038;
+    ctx.save();
+    drawRoundedRectPath(ctx, bevelX, bevelY, bevelW, bevelH, bevelR);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
+    ctx.lineWidth = Math.max(2, w * 0.0022);
+    ctx.stroke();
+    drawRoundedRectPath(ctx, bevelX + 2, bevelY + 2, bevelW - 4, bevelH - 4, Math.max(2, bevelR - 2));
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.18)';
+    ctx.lineWidth = Math.max(1.5, w * 0.0018);
+    ctx.stroke();
+    ctx.restore();
+
+    // 3. Art window (`styles.css:1237-1277`)
+    const winX = w * 0.064;
+    const winY = h * 0.048;
+    const winW = w * (1 - 0.064 * 2);
+    const winH = h * 0.586;
+    const winR = w * 0.032;
+
+    ctx.save();
+    drawRoundedRectPath(ctx, winX, winY, winW, winH, winR);
+    ctx.clip();
+
+    ctx.fillStyle = createCssLinearGradient(ctx, winX, winY, winW, winH, card.windowLinearGradient);
+    ctx.fillRect(winX, winY, winW, winH);
+    for (const radLayer of card.windowRadialLayers) {
+        fillEllipticalRadialGradient(ctx, winX, winY, winW, winH, radLayer);
+    }
+
+    // Repeating starfield textures (Orbit twin stars / Astral gold stars)
+    if (card.windowStarPatterns && card.windowStarPatterns.length > 0) {
+        const pxScale = w / HOLO_REFERENCE_CARD_WIDTH_PX;
+        for (const star of card.windowStarPatterns) {
+            const tile = Math.max(8, Math.round(star.tileSizeRefPx * pxScale));
+            const [tileCanvas, tileCtx] = createCanvas(tile, tile);
+            const cx = ((star.offsetXRefPx * pxScale) % tile + tile) % tile;
+            const cy = ((star.offsetYRefPx * pxScale) % tile + tile) % tile;
+            const rInner = Math.max(0.8, star.dotRadiusRefPx * pxScale);
+            const rOuter = Math.max(rInner + 0.6, star.fadeRadiusRefPx * pxScale);
+            for (const ox of [-tile, 0, tile]) {
+                for (const oy of [-tile, 0, tile]) {
+                    const gx = cx + ox;
+                    const gy = cy + oy;
+                    if (gx + rOuter < 0 || gx - rOuter > tile || gy + rOuter < 0 || gy - rOuter > tile) continue;
+                    const rg = tileCtx.createRadialGradient(gx, gy, rInner, gx, gy, rOuter);
+                    rg.addColorStop(0.0, star.color);
+                    rg.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+                    tileCtx.fillStyle = rg;
+                    tileCtx.fillRect(gx - rOuter - 1, gy - rOuter - 1, (rOuter + 1) * 2, (rOuter + 1) * 2);
+                }
+            }
+            const pat = ctx.createPattern(tileCanvas, 'repeat');
+            if (pat) {
+                ctx.save();
+                ctx.translate(winX, winY);
+                ctx.fillStyle = pat;
+                ctx.fillRect(0, 0, winW, winH);
+                ctx.restore();
+            }
+        }
+    }
+
+    // .art-vignette (`styles.css:1253-1259`)
+    fillEllipticalRadialGradient(ctx, winX, winY, winW, winH, {
+        centerXRatio: 0.5,
+        centerYRatio: 0.42,
+        radiusXRatio: 0.8,
+        radiusYRatio: 0.7,
+        stops: [
+            { offset: 0.0, color: 'rgba(0, 0, 0, 0.0)' },
+            { offset: 0.52, color: 'rgba(0, 0, 0, 0.0)' },
+            { offset: 1.0, color: 'rgba(0, 0, 0, 0.34)' },
+        ],
+    });
+    ctx.fillStyle = createCssLinearGradient(ctx, winX, winY, winW, winH, {
+        angleDeg: 180,
+        stops: [
+            { offset: 0.0, color: 'rgba(255, 255, 255, 0.12)' },
+            { offset: 0.22, color: 'rgba(255, 255, 255, 0.0)' },
+            { offset: 1.0, color: 'rgba(0, 0, 0, 0.24)' },
+        ],
+    });
+    ctx.fillRect(winX, winY, winW, winH);
+
+    // .art-floor-shadow (`styles.css:1262-1277`)
+    fillEllipticalRadialGradient(
+        ctx,
+        winX + winW * 0.24,
+        winY + winH * (1 - 0.065 - 0.09),
+        winW * 0.52,
+        winH * 0.09,
+        {
+            centerXRatio: 0.5,
+            centerYRatio: 0.5,
+            radiusXRatio: 0.5,
+            radiusYRatio: 0.5,
+            stops: [
+                { offset: 0.0, color: 'rgba(0, 0, 0, 0.56)' },
+                { offset: 1.0, color: 'rgba(0, 0, 0, 0.0)' },
+            ],
+        },
+    );
+
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
+    ctx.lineWidth = w * 0.008;
+    drawRoundedRectPath(ctx, winX, winY + 2, winW, winH, winR);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.save();
+    drawRoundedRectPath(ctx, winX, winY, winW, winH, winR);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.44)';
+    ctx.lineWidth = Math.max(2, w * 0.003);
+    ctx.stroke();
+    ctx.restore();
+}
+
+function drawPlaqueAndStamp(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    card: CardDefinition,
+    variant: CardFoilVariant,
+): void {
+    // Lower Collectible Plaque (`styles.css:1280-1369`)
+    const plX = w * 0.064;
+    const plY = h * 0.654;
+    const plW = w * (1 - 0.064 * 2);
+    const plH = h * (1 - 0.654 - 0.048);
+    const plR = w * 0.03;
+    const [tr, tg, tb] = hexToRgb01(card.textColor).map((c) => Math.round(c * 255));
+
+    ctx.save();
+    ctx.shadowColor = card.rarity === 'secret' ? 'rgba(0, 0, 0, 0.50)' : 'rgba(0, 0, 0, 0.28)';
+    ctx.shadowBlur = w * 0.014;
+    ctx.shadowOffsetY = w * 0.005;
+    drawRoundedRectPath(ctx, plX, plY, plW, plH, plR);
+    ctx.fillStyle = createCssLinearGradient(ctx, plX, plY, plW, plH, card.plaqueGradient);
+    ctx.fill();
+    ctx.restore();
+
+    // Inner specular + plaque border
+    ctx.save();
+    drawRoundedRectPath(ctx, plX, plY, plW, plH, plR);
+    ctx.strokeStyle =
+        card.rarity === 'secret'
+            ? 'rgba(235, 196, 104, 0.48)'
+            : `rgba(${tr}, ${tg}, ${tb}, 0.22)`;
+    ctx.lineWidth = Math.max(2, w * 0.0024);
+    ctx.stroke();
+    ctx.restore();
+
+    const padX = w * 0.042;
+    const padTop = w * 0.034;
+    const padBot = w * 0.03;
+    const contentX = plX + padX;
+    const contentR = plX + plW - padX;
+    const contentTop = plY + padTop;
+    const contentBot = plY + plH - padBot;
+
+    ctx.save();
+    ctx.fillStyle = card.textColor;
+    ctx.font = `800 ${Math.round(w * 0.082)}px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText(card.name, contentX, contentTop);
+
+    const tagFontSize = Math.round(w * 0.0305);
+    ctx.font = `700 ${tagFontSize}px system-ui, -apple-system, sans-serif`;
+    const tagPadH = w * 0.024;
+    const tagPadV = w * 0.013;
+    const tagSpacing = tagFontSize * 0.12;
+    const tagTextW =
+        Array.from(card.tag).reduce((acc, ch) => acc + ctx.measureText(ch).width, 0) +
+        tagSpacing * Math.max(0, card.tag.length - 1);
+    const pillW = tagTextW + tagPadH * 2;
+    const pillH = tagFontSize + tagPadV * 2;
+    const pillX = contentR - pillW;
+    const pillY = contentTop + w * 0.082 * 0.5 - pillH * 0.5;
+
+    drawRoundedRectPath(ctx, pillX, pillY, pillW, pillH, pillH * 0.5);
+    ctx.fillStyle = `rgba(${tr}, ${tg}, ${tb}, 0.08)`;
+    ctx.fill();
+    ctx.strokeStyle = `rgba(${tr}, ${tg}, ${tb}, 0.20)`;
+    ctx.lineWidth = Math.max(1.5, w * 0.002);
+    ctx.stroke();
+
+    ctx.fillStyle = card.textColor;
+    ctx.textBaseline = 'middle';
+    drawSpacedText(ctx, card.tag, pillX + tagPadH, pillY + pillH * 0.52, tagSpacing, 'left');
+
+    const traitY = contentTop + (contentBot - contentTop) * 0.45;
+    ctx.font = `500 ${Math.round(w * 0.0335)}px "Microsoft YaHei", "PingFang SC", system-ui, sans-serif`;
+    ctx.fillStyle = `rgba(${tr}, ${tg}, ${tb}, 0.72)`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(card.trait, contentX, traitY);
+
+    const footTop = contentBot - w * 0.0325 - w * 0.021;
+    ctx.strokeStyle = `rgba(${tr}, ${tg}, ${tb}, 0.14)`;
+    ctx.lineWidth = Math.max(1.5, w * 0.002);
+    ctx.beginPath();
+    ctx.moveTo(contentX, footTop);
+    ctx.lineTo(contentR, footTop);
+    ctx.stroke();
+
+    const footTextY = contentBot - w * 0.006;
+    const footFont = Math.round(w * 0.0325);
+    ctx.font = `600 ${footFont}px system-ui, -apple-system, sans-serif`;
+    ctx.fillStyle = `rgba(${tr}, ${tg}, ${tb}, 0.64)`;
+    ctx.textBaseline = 'bottom';
+    drawSpacedText(ctx, `NO. ${card.serial}`, contentX, footTextY, footFont * 0.08, 'left');
+
+    ctx.font = `700 ${footFont}px system-ui, -apple-system, sans-serif`;
+    const rarityText = card.rarityLabel;
+    const rSpacing = footFont * 0.06;
+    const rWidth =
+        Array.from(rarityText).reduce((acc, ch) => acc + ctx.measureText(ch).width, 0) +
+        rSpacing * Math.max(0, rarityText.length - 1);
+    ctx.fillStyle = `rgba(${tr}, ${tg}, ${tb}, 0.94)`;
+    drawSpacedText(ctx, rarityText, contentR, footTextY, rSpacing, 'right');
+
+    const gemX = contentR - rWidth - w * 0.012;
+    if (card.rarity === 'ultra' || card.rarity === 'secret') {
+        ctx.fillStyle = '#e09f1f';
+    } else {
+        ctx.fillStyle = `rgb(${Math.round(tr * 0.3 + 217 * 0.7)}, ${Math.round(tg * 0.3 + 155 * 0.7)}, ${Math.round(tb * 0.3 + 38 * 0.7)})`;
+    }
+    ctx.textAlign = 'right';
+    ctx.fillText(card.rarityMark, gemX, footTextY);
+    ctx.restore();
+
+    // Foil Stamp (`styles.css:1386-1399`: right 9%, top 7.2%, above clearcoat)
+    if (variant !== 'none') {
+        const label = FOIL_VARIANT_LABELS[variant];
+        const stampFont = Math.round(w * 0.0305);
+        ctx.save();
+        ctx.font = `700 ${stampFont}px "Microsoft YaHei", "PingFang SC", system-ui, sans-serif`;
+        const padStH = w * 0.025;
+        const padStV = w * 0.013;
+        const sSpacing = stampFont * 0.06;
+        const textW =
+            Array.from(label).reduce((acc, ch) => acc + ctx.measureText(ch).width, 0) +
+            sSpacing * Math.max(0, label.length - 1);
+        const sw = textW + padStH * 2;
+        const sh = stampFont + padStV * 2;
+        const sx = w * (1 - 0.09) - sw;
+        const sy = h * 0.072;
+
+        drawRoundedRectPath(ctx, sx, sy, sw, sh, sh * 0.5);
+        ctx.fillStyle = 'rgba(14, 16, 28, 0.84)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255, 232, 168, 0.55)';
+        ctx.lineWidth = Math.max(2, w * 0.0025);
+        ctx.stroke();
+
+        ctx.fillStyle = '#fff3c4';
+        ctx.textBaseline = 'middle';
+        drawSpacedText(ctx, label, sx + padStH, sy + sh * 0.52, sSpacing, 'left');
+        ctx.restore();
+    }
+}
+
 /**
- * Generates crisp offscreen textures (1024x1434 front/back matching strict 5:7 proportion,
- * independent transparent character texture, and laminated side edge strip).
+ * Generates layered Canvas 2D textures for cards plus cached shared back & glitter textures.
  */
 export class CardPrintBuilder {
+    private static sharedBackTex: Texture2D | null = null;
+    private static sharedGlitterTex: Texture2D | null = null;
+
+    /** Shared cached 1024x1434 collector card back (`styles.css:1103-1175`). */
+    public static getSharedBackTexture(): Texture2D {
+        if (this.sharedBackTex && this.sharedBackTex.isValid) {
+            return this.sharedBackTex;
+        }
+        this.sharedBackTex = this.buildBackTexture();
+        return this.sharedBackTex;
+    }
+
+    /**
+     * Shared cached 256x256 POT seamless deterministic glitter noise texture (`styles.css:76`):
+     * `feTurbulence type='fractalNoise' baseFrequency='.82' seed='11'` + threshold alpha matrix.
+     */
+    public static getSharedGlitterTexture(): Texture2D {
+        if (this.sharedGlitterTex && this.sharedGlitterTex.isValid) {
+            return this.sharedGlitterTex;
+        }
+        const size = 256;
+        const [canvas, ctx] = createCanvas(size, size);
+        const img = ctx.createImageData(size, size);
+        const data = img.data;
+
+        for (let y = 0; y < size; y++) {
+            const v = y / size;
+            for (let x = 0; x < size; x++) {
+                const u = x / size;
+                // Deterministic multi-scale periodic fractal noise approximating baseFrequency=0.82
+                const n0 = samplePeriodicNoise(u, v, 96, 11);
+                const n1 = samplePeriodicNoise(u, v, 192, 47);
+                const fine = periodicHash(x, y, size, 11);
+                const n = n0 * 0.35 + n1 * 0.35 + fine * 0.3;
+                const alphaF = Math.max(0, Math.min(1, 14.0 * n - 8.5));
+                const idx = (y * size + x) * 4;
+                data[idx] = 255;
+                data[idx + 1] = 255;
+                data[idx + 2] = 255;
+                data[idx + 3] = Math.round(alphaF * 255);
+            }
+        }
+        ctx.putImageData(img, 0, 0);
+        this.sharedGlitterTex = canvasToTexture(canvas, undefined, true, true);
+        return this.sharedGlitterTex;
+    }
+
+    /** Layer A (`1024x1434`): frame, bevel, starfield art window, vignette & floor shadow (no plaque). */
+    public static buildFrontBaseTexture(card: CardDefinition, existing?: Texture2D): Texture2D {
+        const w = 1024;
+        const h = 1434;
+        const [canvas, ctx] = createCanvas(w, h);
+        ctx.clearRect(0, 0, w, h);
+        drawBaseFrameAndWindow(ctx, w, h, card);
+        return canvasToTexture(canvas, existing);
+    }
+
+    /** Layer B (`1024x1434` transparent): semi-opaque matte plaque, opaque typography & optional foil stamp. */
+    public static buildFrontPlaqueTexture(
+        card: CardDefinition,
+        variant: CardFoilVariant,
+        existing?: Texture2D,
+    ): Texture2D {
+        const w = 1024;
+        const h = 1434;
+        const [canvas, ctx] = createCanvas(w, h);
+        ctx.clearRect(0, 0, w, h);
+        drawPlaqueAndStamp(ctx, w, h, card, variant);
+        return canvasToTexture(canvas, existing);
+    }
+
+    /** Legacy combined non-holo card front texture (`S2.3.1`). */
     public static buildFrontTexture(card: CardDefinition, existing?: Texture2D): Texture2D {
         const w = 1024;
         const h = 1434;
         const [canvas, ctx] = createCanvas(w, h);
         ctx.clearRect(0, 0, w, h);
-
-        // 1. Metallic Card Frame gradient (`cards-config.js:57`)
-        ctx.fillStyle = createCssLinearGradient(ctx, 0, 0, w, h, card.frameGradient);
-        ctx.fillRect(0, 0, w, h);
-
-        // 2. Inner bevel frame (`styles.css:1227-1235`: inset 2.8% 3.8%, radius 3.8cqw)
-        const bevelX = w * 0.038;
-        const bevelY = h * 0.028;
-        const bevelW = w - bevelX * 2;
-        const bevelH = h - bevelY * 2;
-        const bevelR = w * 0.038;
-        ctx.save();
-        drawRoundedRectPath(ctx, bevelX, bevelY, bevelW, bevelH, bevelR);
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
-        ctx.lineWidth = Math.max(2, w * 0.0022);
-        ctx.stroke();
-        drawRoundedRectPath(ctx, bevelX + 2, bevelY + 2, bevelW - 4, bevelH - 4, Math.max(2, bevelR - 2));
-        ctx.strokeStyle = 'rgba(0, 0, 0, 0.18)';
-        ctx.lineWidth = Math.max(1.5, w * 0.0018);
-        ctx.stroke();
-        ctx.restore();
-
-        // 3. Art window (`styles.css:1237-1277`: left/right 6.4%, top 4.8%, height 58.6%, radius 3.2cqw)
-        const winX = w * 0.064;
-        const winY = h * 0.048;
-        const winW = w * (1 - 0.064 * 2);
-        const winH = h * 0.586;
-        const winR = w * 0.032;
-
-        ctx.save();
-        drawRoundedRectPath(ctx, winX, winY, winW, winH, winR);
-        ctx.clip();
-
-        // Linear gradient base + radial glow layers (`cards-config.js:61-64`)
-        ctx.fillStyle = createCssLinearGradient(ctx, winX, winY, winW, winH, card.windowLinearGradient);
-        ctx.fillRect(winX, winY, winW, winH);
-        for (const radLayer of card.windowRadialLayers) {
-            fillEllipticalRadialGradient(ctx, winX, winY, winW, winH, radLayer);
-        }
-
-        // .art-vignette (`styles.css:1253-1259`)
-        fillEllipticalRadialGradient(ctx, winX, winY, winW, winH, {
-            centerXRatio: 0.5,
-            centerYRatio: 0.42,
-            radiusXRatio: 0.8,
-            radiusYRatio: 0.7,
-            stops: [
-                { offset: 0.0, color: 'rgba(0, 0, 0, 0.0)' },
-                { offset: 0.52, color: 'rgba(0, 0, 0, 0.0)' },
-                { offset: 1.0, color: 'rgba(0, 0, 0, 0.34)' },
-            ],
-        });
-        ctx.fillStyle = createCssLinearGradient(ctx, winX, winY, winW, winH, {
-            angleDeg: 180,
-            stops: [
-                { offset: 0.0, color: 'rgba(255, 255, 255, 0.12)' },
-                { offset: 0.22, color: 'rgba(255, 255, 255, 0.0)' },
-                { offset: 1.0, color: 'rgba(0, 0, 0, 0.24)' },
-            ],
-        });
-        ctx.fillRect(winX, winY, winW, winH);
-
-        // .art-floor-shadow (`styles.css:1262-1277`: left/right 24%, bottom 6.5%, height 9%)
-        fillEllipticalRadialGradient(
-            ctx,
-            winX + winW * 0.24,
-            winY + winH * (1 - 0.065 - 0.09),
-            winW * 0.52,
-            winH * 0.09,
-            {
-                centerXRatio: 0.5,
-                centerYRatio: 0.5,
-                radiusXRatio: 0.5,
-                radiusYRatio: 0.5,
-                stops: [
-                    { offset: 0.0, color: 'rgba(0, 0, 0, 0.56)' },
-                    { offset: 1.0, color: 'rgba(0, 0, 0, 0.0)' },
-                ],
-            },
-        );
-
-        // Inner top shadow & crisp art window border
-        ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
-        ctx.lineWidth = w * 0.008;
-        drawRoundedRectPath(ctx, winX, winY + 2, winW, winH, winR);
-        ctx.stroke();
-        ctx.restore();
-
-        ctx.save();
-        drawRoundedRectPath(ctx, winX, winY, winW, winH, winR);
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.44)';
-        ctx.lineWidth = Math.max(2, w * 0.003);
-        ctx.stroke();
-        ctx.restore();
-
-        // 4. Collectible Plaque (`styles.css:1280-1363`: left/right 6.4%, top 65.4%, bottom 4.8%)
-        const plX = w * 0.064;
-        const plY = h * 0.654;
-        const plW = w * (1 - 0.064 * 2);
-        const plH = h * (1 - 0.654 - 0.048);
-        const plR = w * 0.03;
-        const [tr, tg, tb] = hexToRgb01(card.textColor).map((c) => Math.round(c * 255));
-
-        ctx.save();
-        // Drop shadow under plaque
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.28)';
-        ctx.shadowBlur = w * 0.014;
-        ctx.shadowOffsetY = w * 0.005;
-        drawRoundedRectPath(ctx, plX, plY, plW, plH, plR);
-        ctx.fillStyle = createCssLinearGradient(ctx, plX, plY, plW, plH, card.plaqueGradient);
-        ctx.fill();
-        ctx.restore();
-
-        // Plaque border
-        ctx.save();
-        drawRoundedRectPath(ctx, plX, plY, plW, plH, plR);
-        ctx.strokeStyle = `rgba(${tr}, ${tg}, ${tb}, 0.22)`;
-        ctx.lineWidth = Math.max(2, w * 0.0024);
-        ctx.stroke();
-        ctx.restore();
-
-        const padX = w * 0.042;
-        const padTop = w * 0.034;
-        const padBot = w * 0.030;
-        const contentX = plX + padX;
-        const contentR = plX + plW - padX;
-        const contentTop = plY + padTop;
-        const contentBot = plY + plH - padBot;
-
-        // 4a. Head row: Title ("Mochi") + Tag pill ("SPARK")
-        ctx.save();
-        ctx.fillStyle = card.textColor;
-        ctx.font = `800 ${Math.round(w * 0.082)}px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.fillText(card.name, contentX, contentTop);
-
-        const tagFontSize = Math.round(w * 0.0305);
-        ctx.font = `700 ${tagFontSize}px system-ui, -apple-system, sans-serif`;
-        const tagPadH = w * 0.024;
-        const tagPadV = w * 0.013;
-        const tagSpacing = tagFontSize * 0.12;
-        const tagChars = Array.from(card.tag);
-        const tagTextW =
-            tagChars.reduce((acc, ch) => acc + ctx.measureText(ch).width, 0) +
-            tagSpacing * Math.max(0, tagChars.length - 1);
-        const pillW = tagTextW + tagPadH * 2;
-        const pillH = tagFontSize + tagPadV * 2;
-        const pillX = contentR - pillW;
-        const pillY = contentTop + w * 0.082 * 0.5 - pillH * 0.5;
-
-        drawRoundedRectPath(ctx, pillX, pillY, pillW, pillH, pillH * 0.5);
-        ctx.fillStyle = `rgba(${tr}, ${tg}, ${tb}, 0.08)`;
-        ctx.fill();
-        ctx.strokeStyle = `rgba(${tr}, ${tg}, ${tb}, 0.20)`;
-        ctx.lineWidth = Math.max(1.5, w * 0.002);
-        ctx.stroke();
-
-        ctx.fillStyle = card.textColor;
-        ctx.textBaseline = 'middle';
-        drawSpacedText(ctx, card.tag, pillX + tagPadH, pillY + pillH * 0.52, tagSpacing, 'left');
-
-        // 4b. Trait line ("初生暖焰 · Ember Puff")
-        const traitY = contentTop + (contentBot - contentTop) * 0.45;
-        ctx.font = `500 ${Math.round(w * 0.0335)}px "Microsoft YaHei", "PingFang SC", system-ui, sans-serif`;
-        ctx.fillStyle = `rgba(${tr}, ${tg}, ${tb}, 0.72)`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(card.trait, contentX, traitY);
-
-        // 4c. Foot separator hairline + serial & rarity
-        const footTop = contentBot - w * 0.0325 - w * 0.021;
-        ctx.strokeStyle = `rgba(${tr}, ${tg}, ${tb}, 0.14)`;
-        ctx.lineWidth = Math.max(1.5, w * 0.002);
-        ctx.beginPath();
-        ctx.moveTo(contentX, footTop);
-        ctx.lineTo(contentR, footTop);
-        ctx.stroke();
-
-        const footTextY = contentBot - w * 0.006;
-        const footFont = Math.round(w * 0.0325);
-        ctx.font = `600 ${footFont}px system-ui, -apple-system, sans-serif`;
-        ctx.fillStyle = `rgba(${tr}, ${tg}, ${tb}, 0.64)`;
-        ctx.textBaseline = 'bottom';
-        drawSpacedText(ctx, `NO. ${card.serial}`, contentX, footTextY, footFont * 0.08, 'left');
-
-        ctx.font = `700 ${footFont}px system-ui, -apple-system, sans-serif`;
-        const rarityText = card.rarityLabel;
-        const rSpacing = footFont * 0.06;
-        const rWidth =
-            Array.from(rarityText).reduce((acc, ch) => acc + ctx.measureText(ch).width, 0) +
-            rSpacing * Math.max(0, rarityText.length - 1);
-        ctx.fillStyle = `rgba(${tr}, ${tg}, ${tb}, 0.94)`;
-        drawSpacedText(ctx, rarityText, contentR, footTextY, rSpacing, 'right');
-
-        // Rarity diamond gem slightly gold-tinted (`styles.css:1355-1357`)
-        const gemX = contentR - rWidth - w * 0.012;
-        ctx.fillStyle = `rgb(${Math.round(tr * 0.3 + 217 * 0.7)}, ${Math.round(tg * 0.3 + 155 * 0.7)}, ${Math.round(tb * 0.3 + 38 * 0.7)})`;
-        ctx.textAlign = 'right';
-        ctx.fillText(card.rarityMark, gemX, footTextY);
-        ctx.restore();
-
+        drawBaseFrameAndWindow(ctx, w, h, card);
+        drawPlaqueAndStamp(ctx, w, h, card, 'none');
         return canvasToTexture(canvas, existing);
     }
 
@@ -385,11 +576,9 @@ export class CardPrintBuilder {
         const [canvas, ctx] = createCanvas(w, h);
         ctx.clearRect(0, 0, w, h);
 
-        // 1. Dark base gradient (`styles.css:1110-1114`)
         ctx.fillStyle = createCssLinearGradient(ctx, 0, 0, w, h, CARD_BACK_GRADIENT);
         ctx.fillRect(0, 0, w, h);
 
-        // Central subtle radial glow
         fillEllipticalRadialGradient(ctx, 0, 0, w, h, {
             centerXRatio: 0.5,
             centerYRatio: 0.47,
@@ -401,7 +590,6 @@ export class CardPrintBuilder {
             ],
         });
 
-        // Subtle concentric repeating radial rings
         ctx.save();
         const cx = w * 0.5;
         const cy = h * 0.47;
@@ -415,7 +603,6 @@ export class CardPrintBuilder {
         }
         ctx.restore();
 
-        // Subtle outer border (`1.5px solid rgba(228, 211, 168, 0.28)`)
         ctx.save();
         const outerR = w * 0.052;
         drawRoundedRectPath(ctx, 2, 2, w - 4, h - 4, outerR);
@@ -424,19 +611,16 @@ export class CardPrintBuilder {
         ctx.stroke();
         ctx.restore();
 
-        // 2. Guilloché SVG geometric lattice scaled from `viewBox="0 0 200 280"` (`main.js:1078-1088`)
         ctx.save();
         const sx = w / 200;
         const sy = h / 280;
         ctx.scale(sx, sy);
 
-        // Outer frame (14,14,172,252 rx=10)
         drawRoundedRectPath(ctx, 14, 14, 172, 252, 10);
         ctx.strokeStyle = 'rgba(228, 211, 168, 0.26)';
         ctx.lineWidth = 0.9;
         ctx.stroke();
 
-        // Inner dashed frame (20,20,160,240 rx=7)
         ctx.save();
         ctx.setLineDash([2.5, 3]);
         drawRoundedRectPath(ctx, 20, 20, 160, 240, 7);
@@ -445,7 +629,6 @@ export class CardPrintBuilder {
         ctx.stroke();
         ctx.restore();
 
-        // Corner bevel diagonals
         ctx.strokeStyle = 'rgba(228, 211, 168, 0.32)';
         ctx.lineWidth = 0.85;
         ctx.beginPath();
@@ -455,14 +638,12 @@ export class CardPrintBuilder {
         ctx.moveTo(166, 266); ctx.lineTo(186, 246);
         ctx.stroke();
 
-        // Outer circle r=64
         ctx.strokeStyle = 'rgba(228, 211, 168, 0.16)';
         ctx.lineWidth = 0.7;
         ctx.beginPath();
         ctx.arc(100, 132, 64, 0, Math.PI * 2);
         ctx.stroke();
 
-        // Dashed circle r=53
         ctx.save();
         ctx.setLineDash([2, 3.5]);
         ctx.strokeStyle = 'rgba(228, 211, 168, 0.26)';
@@ -472,7 +653,6 @@ export class CardPrintBuilder {
         ctx.stroke();
         ctx.restore();
 
-        // Twin rotated orbital ellipses (-32deg, +32deg)
         for (const deg of [-32, 32]) {
             ctx.save();
             ctx.translate(100, 132);
@@ -485,7 +665,6 @@ export class CardPrintBuilder {
             ctx.restore();
         }
 
-        // Large 4-point compass star
         ctx.beginPath();
         ctx.moveTo(100, 62); ctx.lineTo(110, 122); ctx.lineTo(170, 132); ctx.lineTo(110, 142);
         ctx.lineTo(100, 202); ctx.lineTo(90, 142); ctx.lineTo(30, 132); ctx.lineTo(90, 122);
@@ -496,7 +675,6 @@ export class CardPrintBuilder {
         ctx.lineWidth = 0.85;
         ctx.stroke();
 
-        // Inner 4-point star
         ctx.beginPath();
         ctx.moveTo(100, 84); ctx.lineTo(106, 126); ctx.lineTo(148, 132); ctx.lineTo(106, 138);
         ctx.lineTo(100, 180); ctx.lineTo(94, 138); ctx.lineTo(52, 132); ctx.lineTo(94, 126);
@@ -506,7 +684,7 @@ export class CardPrintBuilder {
         ctx.stroke();
         ctx.restore();
 
-        // 3. Central crest (`styles.css:1129-1155`: center x=50%, y=47.2%, diameter 24% width)
+        // Central crest (`styles.css:1129-1155`) with static rainbow soft-light sheen
         const crestX = w * 0.5;
         const crestY = h * 0.472;
         const crestR = w * 0.12;
@@ -529,12 +707,32 @@ export class CardPrintBuilder {
         ctx.arc(crestX, crestY, crestR, 0, Math.PI * 2);
         ctx.fill();
 
+        // Subtle rainbow crest accent (`styles.css:1142-1143`)
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(crestX, crestY, crestR, 0, Math.PI * 2);
+        ctx.clip();
+        ctx.globalAlpha = 0.22;
+        ctx.fillStyle = createCssLinearGradient(ctx, crestX - crestR, crestY - crestR, crestR * 2, crestR * 2, {
+            angleDeg: 112,
+            stops: [
+                { offset: 0.0, color: '#ff75a8' },
+                { offset: 0.25, color: '#ffd166' },
+                { offset: 0.5, color: '#9eff87' },
+                { offset: 0.75, color: '#66e3ff' },
+                { offset: 1.0, color: '#9c8aff' },
+            ],
+        });
+        ctx.fillRect(crestX - crestR, crestY - crestR, crestR * 2, crestR * 2);
+        ctx.restore();
+
         ctx.shadowBlur = 0;
         ctx.strokeStyle = 'rgba(238, 218, 168, 0.58)';
         ctx.lineWidth = Math.max(2, w * 0.0045);
+        ctx.beginPath();
+        ctx.arc(crestX, crestY, crestR, 0, Math.PI * 2);
         ctx.stroke();
 
-        // Center gem mark
         ctx.fillStyle = '#fff6dc';
         ctx.shadowColor = 'rgba(255, 230, 168, 0.65)';
         ctx.shadowBlur = w * 0.025;
@@ -544,7 +742,6 @@ export class CardPrintBuilder {
         ctx.fillText(CARD_BACK_COPY.gemMark, crestX, crestY + w * 0.004);
         ctx.restore();
 
-        // 4. Top & bottom collector labels (`styles.css:1157-1175`: top 11.5%, bottom 11.5%, 3.1cqw)
         ctx.save();
         const labelFont = Math.round(w * 0.031);
         ctx.font = `700 ${labelFont}px system-ui, -apple-system, sans-serif`;
@@ -559,10 +756,6 @@ export class CardPrintBuilder {
         return canvasToTexture(canvas, existing);
     }
 
-    /**
-     * Composites the loaded character body PNG with subtle drop shadow plus rigged eyes & smile mouth
-     * onto an independent transparent texture for the floating Character Quad.
-     */
     public static buildCharacterTexture(
         card: CardDefinition,
         bodyTexture: Texture2D,
@@ -572,7 +765,6 @@ export class CardPrintBuilder {
         const [canvas, ctx] = createCanvas(size, size);
         ctx.clearRect(0, 0, size, size);
 
-        // Draw character PNG body with drop-shadow (`styles.css:1424-1426`)
         ctx.save();
         ctx.shadowColor = 'rgba(0, 0, 0, 0.38)';
         ctx.shadowBlur = size * 0.032;
@@ -591,7 +783,6 @@ export class CardPrintBuilder {
                 const cx = ex + ew * 0.5;
                 const cy = ey + eh * 0.5;
 
-                // Sclera/iris ellipse (`main.js:265-268`)
                 ctx.save();
                 ctx.fillStyle = '#1b1417';
                 ctx.beginPath();
@@ -610,7 +801,6 @@ export class CardPrintBuilder {
                 ctx.restore();
             }
 
-            // Smile mouth (`main.js:271-274`)
             const mx = (rig.mouth.x / 100) * size;
             const my = (rig.mouth.y / 100) * size;
             const mw = (rig.mouth.width / 100) * size;
@@ -629,9 +819,6 @@ export class CardPrintBuilder {
         return canvasToTexture(canvas, existing);
     }
 
-    /**
-     * Generates a laminated cardstock side-wall texture matching CSS 3-layer card edges.
-     */
     public static buildSideEdgeTexture(edgeHex: string, existing?: Texture2D): Texture2D {
         const w = 16;
         const h = 64;

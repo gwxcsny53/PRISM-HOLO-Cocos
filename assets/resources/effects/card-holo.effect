@@ -1,0 +1,298 @@
+CCEffect %{
+  techniques:
+  - name: opaque
+    passes:
+    - vert: card-holo-vs:vert
+      frag: card-holo-fs:frag
+      rasterizerState:
+        cullMode: back
+      depthStencilState:
+        depthTest: true
+        depthWrite: true
+      properties:
+        basePrintTex: { value: white }
+        plaqueTex:    { value: black }
+        glitterTex:   { value: black }
+        opticsParams: { value: [0.5, 0.5, 0.0, 1.0] }
+        holoStyleA:   { value: [0.28, 0.22, 0.06, 0.0] }
+        holoStyleB:   { value: [0.74, 1.48, 1.42, 4.0] }
+        holoStyleC:   { value: [0.0, 0.0, 0.0, 1.0] }
+        debugParams:  { value: [0.0, 2.0, 2.8, 0.0] }
+}%
+
+CCProgram card-holo-vs %{
+  precision highp float;
+  #include <legacy/input>
+  #include <builtin/uniforms/cc-global>
+  #include <legacy/decode-base>
+  #include <legacy/local-batch>
+
+  out vec2 v_uv;
+
+  vec4 vert () {
+    vec4 position;
+    CCVertInput(position);
+
+    mat4 matWorld;
+    CCGetWorldMatrix(matWorld);
+    v_uv = a_texCoord;
+
+    return cc_matProj * (cc_matView * matWorld) * position;
+  }
+}%
+
+CCProgram card-holo-fs %{
+  precision highp float;
+  #include <legacy/output>
+
+  in vec2 v_uv;
+
+  uniform sampler2D basePrintTex;
+  uniform sampler2D plaqueTex;
+  uniform sampler2D glitterTex;
+
+  uniform CardHoloUniforms {
+    vec4 opticsParams; // x: pxNorm, y: pyNorm, z: hyp, w: holoEnabled (0/1)
+    vec4 holoStyleA;   // x: holoOpacity, y: glareOpacity, z: clearcoatSpotAlpha, w: blendOverlayFlag
+    vec4 holoStyleB;   // x: brightness, y: contrast, z: saturate, w: rainbowBgScale
+    vec4 holoStyleC;   // x: windowMaskOnly, y: beamMode (0=none,1=ultra,2=secret), z: glitterMainMask, w: glitterAfter
+    vec4 debugParams;  // x: debugLayer (0..5), y: glitterRepeatX, z: glitterRepeatY, w: goldRimFlag
+  };
+
+  vec3 sampleRainbowStop(float g) {
+    float p = fract(g * 4.0) * 0.25;
+    vec3 c0 = vec3(1.000, 0.459, 0.659); // #ff75a8 0%
+    vec3 c1 = vec3(1.000, 0.820, 0.400); // #ffd166 5%
+    vec3 c2 = vec3(0.620, 1.000, 0.529); // #9eff87 10%
+    vec3 c3 = vec3(0.400, 0.890, 1.000); // #66e3ff 15%
+    vec3 c4 = vec3(0.612, 0.541, 1.000); // #9c8aff 20%
+    if (p < 0.05) return mix(c0, c1, p / 0.05);
+    if (p < 0.10) return mix(c1, c2, (p - 0.05) / 0.05);
+    if (p < 0.15) return mix(c2, c3, (p - 0.10) / 0.05);
+    if (p < 0.20) return mix(c3, c4, (p - 0.15) / 0.05);
+    return mix(c4, c0, (p - 0.20) / 0.05);
+  }
+
+  float colorDodgeCh(float b, float s) {
+    if (b <= 0.0) return 0.0;
+    if (s >= 1.0) return 1.0;
+    return min(1.0, b / max(1e-4, 1.0 - s));
+  }
+
+  vec3 blendColorDodge3(vec3 b, vec3 s) {
+    return vec3(
+      colorDodgeCh(b.r, s.r),
+      colorDodgeCh(b.g, s.g),
+      colorDodgeCh(b.b, s.b)
+    );
+  }
+
+  float overlayCh(float b, float s) {
+    return b < 0.5 ? (2.0 * b * s) : (1.0 - 2.0 * (1.0 - b) * (1.0 - s));
+  }
+
+  vec3 blendOverlay3(vec3 b, vec3 s) {
+    return vec3(
+      overlayCh(b.r, s.r),
+      overlayCh(b.g, s.g),
+      overlayCh(b.b, s.b)
+    );
+  }
+
+  vec3 applyCssFilters(vec3 rgb, float bright, float contr, float sat) {
+    vec3 c = rgb * bright;
+    c = (c - 0.5) * contr + 0.5;
+    float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    c = mix(vec3(lum), c, sat);
+    return clamp(c, 0.0, 1.0);
+  }
+
+  float cwConicDeg(vec2 uv, vec2 center, float startDeg) {
+    vec2 d = vec2((uv.x - center.x) * 5.0, uv.y * 7.0 - center.y * 7.0);
+    if (dot(d, d) < 1e-10) return 0.0;
+    float rad = atan(d.x, -d.y);
+    float deg = degrees(rad) - startDeg;
+    return mod(deg + 7200.0, 360.0);
+  }
+
+  vec4 alphaOverPremul(vec3 dstRgb, vec4 srcPremulOrStraight) {
+    float a = clamp(srcPremulOrStraight.a, 0.0, 1.0);
+    return vec4(mix(dstRgb, srcPremulOrStraight.rgb, a), 1.0);
+  }
+
+  float roundedRectSdf(vec2 p, vec2 b, float r) {
+    vec2 q = abs(p) - b + vec2(r);
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+  }
+
+  vec4 frag () {
+    vec3 baseRgb = texture(basePrintTex, v_uv).rgb;
+    vec4 plaqueSample = texture(plaqueTex, v_uv);
+    vec2 glitterUv = v_uv * vec2(debugParams.y, debugParams.z);
+    float glitterA = texture(glitterTex, glitterUv).a;
+
+    float pxNorm = opticsParams.x;
+    float pyNorm = opticsParams.y;
+    float hyp = opticsParams.z;
+    float enabled = opticsParams.w;
+    float px = pxNorm * 100.0;
+    float py = pyNorm * 100.0;
+    int debugMode = int(debugParams.x + 0.5);
+
+    // Art window mask matching `styles.css:1506-1508` (inset: 4.8% 6.4% 36.6%, r: 3.2cqw)
+    vec2 winCenter = vec2(0.5 * 5.0, (0.048 + 0.586 * 0.5) * 7.0);
+    vec2 winHalfSize = vec2(0.872 * 0.5 * 5.0, 0.586 * 0.5 * 7.0);
+    float winDist = roundedRectSdf(vec2(v_uv.x * 5.0, v_uv.y * 7.0) - winCenter, winHalfSize, 0.032 * 5.0);
+    float windowSdfMask = 1.0 - smoothstep(-0.015, 0.015, winDist);
+
+    float isWinOnly = step(0.5, holoStyleC.x);
+    vec2 elemUv = v_uv;
+    if (isWinOnly > 0.5) {
+      elemUv = vec2((v_uv.x - 0.064) / 0.872, (v_uv.y - 0.048) / 0.586);
+    }
+
+    // 1. Rainbow layer (`112deg`, `400%` or `320%`, positioned at `px% py%`)
+    float bgScale = max(1.0, holoStyleB.w);
+    vec2 bgUv = (elemUv - vec2(pxNorm, pyNorm)) / bgScale + vec2(pxNorm, pyNorm);
+    float gradCoord = 0.5 + (bgUv.x - 0.5) * 0.638723 + (bgUv.y - 0.5) * 0.361277;
+    vec3 holoFilm = sampleRainbowStop(gradCoord);
+
+    // 2. Ultra / Secret conic rays stacked over rainbow (`styles.css:1526-1558`)
+    float beamMode = holoStyleC.y;
+    if (beamMode > 0.5 && beamMode < 1.5) {
+      // Ultra: 10deg period at (50%, 36%)
+      float deg = cwConicDeg(v_uv, vec2(0.50, 0.36), px * 1.0);
+      float a = mod(deg, 10.0);
+      float beamA = smoothstep(3.0, 4.0, a) * (1.0 - smoothstep(5.0, 6.0, a)) * 0.5;
+      holoFilm = mix(holoFilm, vec3(1.0), beamA);
+    } else if (beamMode >= 1.5) {
+      // Secret: star2 gold (15deg at 50%, 58%) then star1 pink/cyan (24deg at 50%, 35%)
+      float deg2 = cwConicDeg(v_uv, vec2(0.50, 0.58), (100.0 - py) * 1.4);
+      float a2 = mod(deg2, 15.0);
+      float goldA = (1.0 - smoothstep(2.6, 3.4, a2)) * smoothstep(-0.3, 0.3, a2) * 0.45;
+      // Wrap near 0/15
+      float goldWrap = smoothstep(14.6, 15.0, a2) * 0.45;
+      goldA = max(goldA, goldWrap);
+      holoFilm = mix(holoFilm, vec3(1.000, 0.847, 0.400), goldA);
+
+      float deg1 = cwConicDeg(v_uv, vec2(0.50, 0.35), px * 1.4);
+      float a1 = mod(deg1, 24.0);
+      float pinkA = max(1.0 - smoothstep(3.6, 4.4, a1), smoothstep(23.5, 24.0, a1)) * 0.55;
+      float cyanA = smoothstep(11.6, 12.4, a1) * (1.0 - smoothstep(15.6, 16.4, a1)) * 0.55;
+      holoFilm = mix(holoFilm, vec3(1.000, 0.431, 0.855), pinkA);
+      holoFilm = mix(holoFilm, vec3(0.361, 0.902, 1.000), cyanA);
+    }
+
+    // Apply CSS filter chain (`brightness -> contrast -> saturate`)
+    vec3 filteredHolo = applyCssFilters(holoFilm, holoStyleB.x, holoStyleB.y, holoStyleB.z);
+    vec3 glitterSparkle = clamp(filteredHolo * 1.85, 0.0, 1.0);
+
+    // Glare (`radial-gradient farthest-corner circle at px% py%`, Overlay blend)
+    vec2 gCenter = vec2(pxNorm * 5.0, pyNorm * 7.0);
+    float d00 = length(gCenter - vec2(0.0, 0.0));
+    float d50 = length(gCenter - vec2(5.0, 0.0));
+    float d07 = length(gCenter - vec2(0.0, 7.0));
+    float d57 = length(gCenter - vec2(5.0, 7.0));
+    float farCornerDist = max(max(d00, d50), max(d07, d57));
+    float gDist = length(vec2(v_uv.x * 5.0, v_uv.y * 7.0) - gCenter) / max(1e-4, farCornerDist);
+    vec4 glareCol;
+    if (gDist < 0.38) {
+      float t = gDist / 0.38;
+      glareCol = vec4(1.0, 1.0, 1.0, mix(0.80, 0.12, t));
+    } else {
+      float t = clamp((gDist - 0.38) / 0.62, 0.0, 1.0);
+      glareCol = mix(vec4(1.0, 1.0, 1.0, 0.12), vec4(0.0, 0.0, 0.0, 0.28), t);
+    }
+
+    // Clearcoat (`styles.css:1466-1503`)
+    float spotR = length(vec2((v_uv.x - pxNorm) / 0.40, (v_uv.y - pyNorm) / 0.24));
+    float spotA = (1.0 - smoothstep(0.0, 1.0, spotR)) * holoStyleA.z;
+    float topSheenA = (1.0 - smoothstep(0.0, 0.14, v_uv.y)) * 0.20;
+
+    // 112deg dual streaks (`220% x 100%` at `(100 - px)% 0`, masked `32% -> 78%`)
+    float sPosX = 1.0 - pxNorm;
+    float sBgU = (v_uv.x - sPosX) / 2.2 + sPosX;
+    float sGrad = 0.5 + (sBgU - 0.5) * 0.638723 + (v_uv.y - 0.5) * 0.361277;
+    float streakA = 0.0;
+    if (sGrad >= 0.44 && sGrad < 0.444) streakA = mix(0.0, 0.36, (sGrad - 0.44) / 0.004);
+    else if (sGrad >= 0.444 && sGrad < 0.52) streakA = mix(0.36, 0.11, (sGrad - 0.444) / 0.076);
+    else if (sGrad >= 0.52 && sGrad < 0.524) streakA = mix(0.11, 0.0, (sGrad - 0.52) / 0.004);
+    else if (sGrad >= 0.54 && sGrad < 0.543) streakA = mix(0.0, 0.20, (sGrad - 0.54) / 0.003);
+    else if (sGrad >= 0.543 && sGrad < 0.564) streakA = mix(0.20, 0.04, (sGrad - 0.543) / 0.021);
+    else if (sGrad >= 0.564 && sGrad < 0.567) streakA = mix(0.04, 0.0, (sGrad - 0.564) / 0.003);
+    float streakMask = 1.0 - smoothstep(0.32, 0.78, v_uv.y);
+    streakA *= streakMask;
+
+    // Inset bevel clearcoat edge lines
+    float pxEdgeU = 1.0 / 280.0;
+    float pxEdgeV = 1.0 / 392.0;
+    float edgeMask = 1.0 - smoothstep(0.0, pxEdgeU * 2.0, min(v_uv.x, 1.0 - v_uv.x)) * smoothstep(0.0, pxEdgeV * 2.0, min(v_uv.y, 1.0 - v_uv.y));
+    float topRim = (1.0 - smoothstep(0.0, pxEdgeV * 2.4, v_uv.y)) * 0.58;
+    float botShade = (1.0 - smoothstep(0.0, pxEdgeV * 4.0, 1.0 - v_uv.y)) * 0.20;
+    float clearcoatWhiteA = clamp(spotA + topSheenA + streakA + edgeMask * 0.26 + topRim, 0.0, 0.92);
+
+    // Single-layer inspection outputs (`debugMode 1..5`)
+    if (debugMode == 1) {
+      vec3 baseOut = mix(baseRgb, plaqueSample.rgb, plaqueSample.a);
+      return CCFragOutput(vec4(baseOut, 1.0));
+    }
+    if (debugMode == 2) {
+      return CCFragOutput(vec4(filteredHolo * mix(1.0, windowSdfMask, isWinOnly), 1.0));
+    }
+    if (debugMode == 3) {
+      return CCFragOutput(vec4(glitterSparkle * glitterA * mix(1.0, windowSdfMask, isWinOnly), 1.0));
+    }
+    if (debugMode == 4) {
+      return CCFragOutput(vec4(mix(vec3(0.5), glareCol.rgb, glareCol.a * holoStyleA.y), 1.0));
+    }
+    if (debugMode == 5) {
+      return CCFragOutput(vec4(vec3(clearcoatWhiteA), 1.0));
+    }
+
+    vec3 col = baseRgb;
+
+    if (enabled > 0.5) {
+      // Step 2: Holographic rainbow (+ Ultra/Secret beams) & Glitter
+      float regionMask = isWinOnly > 0.5 ? windowSdfMask : 1.0;
+      float mainHoloAlpha = holoStyleA.x * regionMask;
+      if (holoStyleC.z > 0.5) {
+        mainHoloAlpha *= glitterA;
+      }
+
+      vec3 dodged = blendColorDodge3(col, filteredHolo);
+      vec3 overlaid = blendOverlay3(col, filteredHolo);
+      vec3 holoBlended = mix(dodged, overlaid, holoStyleA.w);
+      col = mix(col, holoBlended, mainHoloAlpha);
+
+      // Step 3: Additive CSS `::after` glitter grain (disabled on Common non-Reverse)
+      if (holoStyleC.w > 0.5 && glitterA > 0.01) {
+        vec3 dodgedAfter = blendColorDodge3(col, glitterSparkle);
+        vec3 overlaidAfter = blendOverlay3(col, glitterSparkle);
+        vec3 afterBlended = mix(dodgedAfter, overlaidAfter, holoStyleA.w);
+        col = mix(col, afterBlended, holoStyleA.x * glitterA);
+      }
+
+      // Step 4: Overlay Glare
+      vec3 glareBlended = blendOverlay3(col, glareCol.rgb);
+      col = mix(col, glareBlended, holoStyleA.y * glareCol.a);
+    }
+
+    // Step 5: Matte Plaque (`v > 0.55`, covers holo/glare per `z-index: 3`, keeps text legible)
+    if (v_uv.y > 0.55) {
+      col = mix(col, plaqueSample.rgb, plaqueSample.a);
+    }
+
+    // Step 6: Clearcoat glossy thin layer & bevel edges (`z-index: 4`)
+    if (enabled > 0.5) {
+      col = mix(col, vec3(1.0), clearcoatWhiteA);
+      col = mix(col, vec3(0.0), botShade);
+    }
+
+    // Step 7: Foil variant stamp (`v < 0.25`, `z-index: 5`, sits above clearcoat)
+    if (v_uv.y < 0.25) {
+      col = mix(col, plaqueSample.rgb, plaqueSample.a);
+    }
+
+    return CCFragOutput(vec4(clamp(col, 0.0, 1.0), 1.0));
+  }
+}%

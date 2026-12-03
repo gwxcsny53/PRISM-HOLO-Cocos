@@ -7,8 +7,9 @@
 - S2.2.2（封条三维卷曲与脱离动画）：PASS — 已完成 8/12 分段连续铰链卷曲矩阵、银色铝箔内衬与卷曲明暗、切片锁定与动态网格性能优化、撕条整体弹簧姿态、飞离与空袋反冲下落动画、单测及双 Web 实机连续验证（见 `docs/reports/PRISM-S2.2.2-report.md`）。
 - S2.2.3（完整卡包撕裂交互）：PASS — 已完成 3D 射线命中、单一 Web Pointer/Capture 与键盘输入适配、方向锁定与转向/续撕/54% 自动完成/单击与防误触规则、挤压回弹与纵向拉扯、单 Quad 吉祥物咬牙流汗着色、局部切片顶点缓存、正式模式默认入口及双 Web 实机交互验证（见 `docs/reports/PRISM-S2.2.3-report.md`）。
 - S2.2.3.1（卡包手势误触修复）：PASS — 已完成按指针 ID 全生命周期手势归属绑定、零外扩严格局部命中与 `HIT-01～HIT-15` 双端实测回归（见 `docs/reports/PRISM-S2.2.3.1-report.md`）。
-- S2.3.1（卡牌基础三维表现）：COMPLETED（待验收） — 已完成 `CardData`/`CardGeometry`（5:7、5.2% 圆角、不镜像背面、闭合侧壁与独立角色 Z 浮出）、`CardPrintBuilder` Canvas 印刷、`card-base.effect` 基础 Unlit、`CardView` 与独立 `CardPrototype.scene`（Mochi 001/012），及单测/双 Web 构建/无头 WebGL 实机验证（见 `docs/reports/PRISM-S2.3.1-report.md`）。
-- S2.3.2–S2.x：待 S2.3.1 验收通过后依次推进全息衍生材质与交互翻面、Ribbon 与粒子组合及音频输入。
+- S2.3.1（卡牌基础三维表现）：PASS — 已完成 `CardData`/`CardGeometry`（5:7、5.2% 圆角、不镜像背面、闭合侧壁与独立角色 Z 浮出）、`CardPrintBuilder` Canvas 印刷、`card-base.effect` 基础 Unlit、`CardView` 与独立 `CardPrototype.scene`（Mochi 001/012），及单测/双 Web 构建/无头 WebGL 实机验证（见 `docs/reports/PRISM-S2.3.1-report.md`）。
+- S2.3.2（卡牌全息 Shader 开发）：COMPLETED（待验收） — 已完成 6 张代表卡与 3 种异画定义、零依赖 `CardHoloData` 光学及 15 种稀有度×变体级联参数、`card-holo.effect` 单 Pass 7 层全息合成、`CardPrintBuilder` 分层纹理与 `256×256` 共享噪点/共享卡背、`CardView` 复用与 `CardPrototypeController` 光学调测 Dock、全量 6 套核心单测及双 Web 实机渲染验证（见 `docs/reports/PRISM-S2.3.2-report.md`）。
+- S2.3.3–S2.x：待 S2.3.2 验收通过后依次推进卡牌交互倾斜/翻牌与 5 卡展开、Ribbon 与粒子组合及音频输入。
 - S3：纯 TS 抽卡、保底、收藏、弹簧和几何完整集成；以原源码和可控随机源覆盖边界。
 - S4：整合主玩法闭环和 UI。
 - S5：平台、真机和性能验证。

@@ -25,6 +25,7 @@ import {
     resources,
     utils,
 } from 'cc';
+import { type CardFoilVariant, type CardRarity } from '../../core/card/CardData';
 import { DEFAULT_CARD_DIMENSIONS } from '../../core/card/CardGeometry';
 import type { CardViewportMetrics } from '../../core/card/CardMotionController';
 import {
@@ -42,13 +43,16 @@ import {
 import { DEFAULT_PACK_DIMENSIONS } from '../../core/pack/PackGeometry';
 import { PackMotionController, type PointerInputState } from '../../core/pack/PackMotionController';
 import { PACK_THEMES } from '../../core/pack/PackThemeData';
-import { type TearContour97, type TearDirection, generateTearLine } from '../../core/pack/TearGeometry';
+import { TEAR_BASE_Y, type TearContour97, type TearDirection, generateTearLine, tearYAt } from '../../core/pack/TearGeometry';
 import { isLocalPackPointHit } from '../../core/pack/TearInteractionController';
 import { TearInteractionController } from '../../core/pack/TearInteractionController';
 import { ORIG_PACK_HEIGHT_PX, TearSequenceController } from '../../core/pack/TearSequenceController';
 import { CardPrintBuilder } from '../card/CardPrintBuilder';
 import { PackView } from '../pack/PackView';
+import { OpeningParticleController } from '../../core/effects/OpeningParticleController';
+import { type PackStagePose, STAGE_PERSP_FOCAL } from '../../core/effects/ParticleProjection';
 import { RibbonJetController } from '../../core/effects/RibbonJetController';
+import { OpeningParticleView } from '../effects/OpeningParticleView';
 import { CardSpreadView, type ProjectedCardScreenRect, type SpreadResourceSummary } from './CardSpreadView';
 import { RibbonJetView, type RibbonLayerDebugMode } from '../effects/RibbonJetView';
 
@@ -171,6 +175,34 @@ interface OpeningDebugHook {
             totalCpuMs: number;
             activeDrawCallsEstimate: number;
         };
+        particles: {
+            enabled: boolean;
+            layers: { rings: boolean; sparks: boolean; confetti: boolean };
+            originsVisible: boolean;
+            activeConfettiCount: number;
+            insidePouchConfettiCount: number;
+            visibleConfettiCount: number;
+            activeSparkCount: number;
+            activeRingCount: number;
+            pendingRingCount: number;
+            sparkCarry: number;
+            totalEmittedSparks: number;
+            totalLaunchedConfetti: number;
+            totalEmittedRings: number;
+            tearSparkCount: number;
+            packBurstSparkCount: number;
+            revealSparkCount: number;
+            poolCapacity: { confetti: number; sparks: number; rings: number };
+            poolOverflowCount: number;
+            droppedParticleCount: number;
+            vertexCount: number;
+            indexCount: number;
+            meshUploadCount: number;
+            activeDrawCalls: number;
+            simulationCpuMs: number;
+            geometryCpuMs: number;
+            uploadCpuMs: number;
+        };
         eventLog: OpeningEventLogItem[];
     };
     selectDeck: (id: TestDeckId) => void;
@@ -184,6 +216,11 @@ interface OpeningDebugHook {
     setRibbonPointerMode: (mode: 'auto' | 'fine' | 'coarse') => void;
     setRibbonLayerMode: (mode: RibbonLayerDebugMode) => void;
     setRibbonBoundsVisible: (visible: boolean) => void;
+    setParticlesEnabled: (enabled: boolean) => void;
+    setParticleLayers: (layers: { rings?: boolean; sparks?: boolean; confetti?: boolean }) => void;
+    setParticleOriginsVisible: (visible: boolean) => void;
+    emitTestBurst: () => void;
+    previewRevealParticles: (rarity: CardRarity, foilVariant?: CardFoilVariant) => boolean;
     finishTear: () => boolean;
     skipToSpread: () => void;
     flipAll: () => number;
@@ -226,6 +263,7 @@ export class PackOpeningController extends Component {
     private packView: PackView | null = null;
     private spreadView: CardSpreadView | null = null;
     private ribbonView: RibbonJetView | null = null;
+    private particleView: OpeningParticleView | null = null;
 
     private readonly packMotion = new PackMotionController();
     private tearContour: TearContour97 = generateTearLine();
@@ -236,11 +274,27 @@ export class PackOpeningController extends Component {
     private readonly spread = new CardSpreadController(getFixedTestDeck('mixed'));
     private readonly spreadInteraction = new CardSpreadInteractionController();
     private readonly ribbonJet = new RibbonJetController();
+    private readonly particles = new OpeningParticleController();
 
     private ribbonEnabled = true;
     private ribbonPointerMode: 'auto' | 'fine' | 'coarse' = 'auto';
     private ribbonBoundsVisible = false;
     private ribbonDebugGfx: Graphics | null = null;
+
+    private particlesEnabled = true;
+    private particleOriginsVisible = false;
+    private particlePreviewIdx = 0;
+    private particleDebugGfx: Graphics | null = null;
+    private readonly tmpPackStagePose: PackStagePose = {
+        xCss: 0,
+        yCss: 0,
+        fallYCss: 0,
+        rxDeg: 0,
+        ryDeg: 0,
+        rzDeg: 0,
+        packWidthCss: 280,
+        packHeightCss: 406,
+    };
 
     private reducedMotion = false;
     private paused = false;
@@ -324,6 +378,10 @@ export class PackOpeningController extends Component {
     private pointerModeBtnLabel: Label | null = null;
     private ribbonLayerBtnLabel: Label | null = null;
     private ribbonBoundsBtnLabel: Label | null = null;
+    private particlesBtnLabel: Label | null = null;
+    private particleLayerBtnLabel: Label | null = null;
+    private particlePreviewBtnLabel: Label | null = null;
+    private particleOriginsBtnLabel: Label | null = null;
     private readonly deckButtons: Map<TestDeckId, Graphics> = new Map();
     private readonly interactiveUiTargets: UiTargetRef[] = [];
 
@@ -351,7 +409,23 @@ export class PackOpeningController extends Component {
         });
 
         this.spread.setEvents({
-            onPackOpened: (snap) => this.pushEvent('onPackOpened', snap.openingGeneration),
+            onPackOpened: (snap) => {
+                this.pushEvent('onPackOpened', snap.openingGeneration);
+                this.particles.bindGeneration(snap.openingGeneration);
+                const m = this.computeMetrics(this.tmpViewport, this.tmpProj);
+                const [mx, my] = this.projectPackLocalToCanvasCss(50, 16, 20, m);
+                this.particles.emitPackBurst(
+                    snap.openingGeneration,
+                    snap.deck.isGodPack,
+                    this.getEffectiveCoarsePointer(),
+                    this.reducedMotion,
+                    this.tearContour,
+                    m.packWidthCss,
+                    m.rectWidth,
+                    mx,
+                    my,
+                );
+            },
             onCardEjected: (ctx) => this.pushCardEvent('onCardEjected', ctx),
             onOrbitStarted: (gen) => this.pushEvent('onOrbitStarted', gen),
             onCardLanded: (ctx) => this.pushCardEvent('onCardLanded', ctx),
@@ -361,6 +435,19 @@ export class PackOpeningController extends Component {
             },
             onCardRevealed: (ctx) => {
                 this.pushCardEvent('onCardRevealed', ctx);
+                const m = this.computeMetrics(this.tmpViewport, this.tmpProj);
+                const { sx, sy, baseRadius } = this.projectCardRevealToCanvasCss(ctx.instanceId, m);
+                this.particles.emitCardReveal(
+                    ctx.openingGeneration,
+                    ctx.instanceId,
+                    ctx.cardDefinition.rarity,
+                    ctx.foilVariant,
+                    sx,
+                    sy,
+                    baseRadius,
+                    this.getEffectiveCoarsePointer(),
+                    this.reducedMotion,
+                );
                 this.refreshUi();
             },
             onRevealAnimationSettled: (ctx) => {
@@ -415,6 +502,9 @@ export class PackOpeningController extends Component {
         this.spreadView = null;
         this.ribbonView?.destroy();
         this.ribbonView = null;
+        this.particleView?.destroy();
+        this.particleView = null;
+        this.particles.resetAll();
 
         this.shadowMesh?.destroy();
         this.shadowMat?.destroy();
@@ -472,6 +562,8 @@ export class PackOpeningController extends Component {
             this.tearSequence.applyIdleNudgeKick(packMotionState.idleNudgeZAngleKick);
         }
 
+        // Preserve pre-transition tear stage & delta before optional checkAutoBurst zero-dt re-step (`JET-04`, `FX-05`)
+        const stageBeforeTear = this.spread.stageState;
         let seqState = this.tearSequence.step(
             effectiveDt,
             this.tearContour,
@@ -479,8 +571,9 @@ export class PackOpeningController extends Component {
             this.reducedMotion,
             this.pendingJustBurst,
         );
-        // Preserve first tear progression before optional checkAutoBurst zero-dt re-step (`JET-04`)
         const firstTearDelta = seqState.deltaProgress;
+        const firstTearProgress = seqState.progress;
+        const firstTearDirection = seqState.direction;
         this.pendingJustBurst = false;
 
         if (!this.paused && this.tearInteraction.checkAutoBurst(this.packMotion, this.reducedMotion, m.rectHeight)) {
@@ -577,29 +670,29 @@ export class PackOpeningController extends Component {
         );
         this.spreadView.applyItems(this.spread.items);
 
-        // Advance 32-band rainbow Ribbon jet (`JET-04 ~ JET-12`) with unified clock and burst guard
+        // Advance 32-band rainbow Ribbon jet unconditionally (`FX-15.2`: keep unified clock even when hidden!)
+        this.ribbonJet.step({
+            dt: effectiveDt,
+            stageState: this.spread.stageState,
+            progress: seqState.progress,
+            deltaProgress: firstTearDelta,
+            direction: seqState.direction,
+            justBurst: ribbonBurstTick,
+            packFalling: this.tearSequence.getPackFallState() !== null,
+            packPoseXCss: packMotionState.position[0] / m.pxToWorld,
+            packPoseYCss: -packMotionState.position[1] / m.pxToWorld,
+            packPoseRxDeg: packMotionState.eulerDeg[0],
+            packPoseRyDeg: packMotionState.eulerDeg[1],
+            packPoseRzDeg: packMotionState.eulerDeg[2],
+            packSqueeze: this.packMotion.squeezeSpring.x,
+            viewportWidthCss: m.rectWidth,
+            viewportHeightCss: m.rectHeight,
+            packWidthCss: m.packWidthCss,
+            packHeightCss: m.packHeightCss,
+            reducedMotion: this.reducedMotion,
+            coarsePointer: this.getEffectiveCoarsePointer(),
+        });
         if (this.ribbonView && this.ribbonEnabled) {
-            this.ribbonJet.step({
-                dt: effectiveDt,
-                stageState: this.spread.stageState,
-                progress: seqState.progress,
-                deltaProgress: firstTearDelta,
-                direction: seqState.direction,
-                justBurst: ribbonBurstTick,
-                packFalling: this.tearSequence.getPackFallState() !== null,
-                packPoseXCss: packMotionState.position[0] / m.pxToWorld,
-                packPoseYCss: -packMotionState.position[1] / m.pxToWorld,
-                packPoseRxDeg: packMotionState.eulerDeg[0],
-                packPoseRyDeg: packMotionState.eulerDeg[1],
-                packPoseRzDeg: packMotionState.eulerDeg[2],
-                packSqueeze: this.packMotion.squeezeSpring.x,
-                viewportWidthCss: m.rectWidth,
-                viewportHeightCss: m.rectHeight,
-                packWidthCss: m.packWidthCss,
-                packHeightCss: m.packHeightCss,
-                reducedMotion: this.reducedMotion,
-                coarsePointer: this.getEffectiveCoarsePointer(),
-            });
             this.ribbonView.applyFrame(this.ribbonJet, {
                 viewportWidthCss: m.rectWidth,
                 packWidthCss: m.packWidthCss,
@@ -611,6 +704,49 @@ export class PackOpeningController extends Component {
         }
         if (this.ribbonBoundsVisible) {
             this.renderRibbonDebugOverlay(m);
+        }
+
+        // Advance Tear-Tip Sparks + Confetti / Burst / Reveal Particle System (`FX-05`, `FX-14`, `FX-17`)
+        if (stageBeforeTear === 'idle' && firstTearProgress > 0 && firstTearDelta > 0 && !this.reducedMotion) {
+            const tipX = firstTearDirection > 0 ? firstTearProgress * 100 : 100 - firstTearProgress * 100;
+            const tipY = tearYAt(this.tearContour, tipX);
+            const [sx, sy] = this.projectPackLocalToCanvasCss(tipX, tipY, 8, m);
+            this.particles.emitTearSparks(
+                stageBeforeTear,
+                firstTearProgress,
+                firstTearDelta,
+                sx,
+                sy,
+                this.reducedMotion,
+                this.spread.openingGeneration,
+            );
+        }
+
+        this.tmpPackStagePose.xCss = packMotionState.position[0] / m.pxToWorld;
+        this.tmpPackStagePose.yCss = -packMotionState.position[1] / m.pxToWorld;
+        this.tmpPackStagePose.fallYCss = packFallYCss;
+        this.tmpPackStagePose.rxDeg = -packMotionState.eulerDeg[0];
+        this.tmpPackStagePose.ryDeg = packMotionState.eulerDeg[1];
+        this.tmpPackStagePose.rzDeg = -packMotionState.eulerDeg[2];
+        this.tmpPackStagePose.packWidthCss = m.packWidthCss;
+        this.tmpPackStagePose.packHeightCss = m.packHeightCss;
+
+        this.particles.step(effectiveDt, this.tmpPackStagePose, this.tearContour, {
+            viewportWidthCss: m.rectWidth,
+            viewportHeightCss: m.rectHeight,
+        });
+        if (this.particleView && this.particlesEnabled) {
+            this.particleView.applyFrame(this.particles, {
+                viewportWidthCss: m.rectWidth,
+                viewportHeightCss: m.rectHeight,
+                originOffsetX: this.tmpProj.stageOriginClientX - m.rectLeft - m.rectWidth * 0.5,
+                originOffsetY: this.tmpProj.stageOriginClientY - m.rectTop - m.rectHeight * 0.5,
+            });
+        } else {
+            this.particleView?.hideAllMeshes();
+        }
+        if (this.particleOriginsVisible) {
+            this.renderParticleDebugOverlay(m);
         }
 
         this.cpuUpdateMs = performance.now() - t0;
@@ -648,6 +784,7 @@ export class PackOpeningController extends Component {
         let cardBackEff: EffectAsset | null = null;
         let cardAuraEff: EffectAsset | null = null;
         let ribbonEff: EffectAsset | null = null;
+        let particleEff: EffectAsset | null = null;
 
         const charPathsSet = new Set<string>();
         const deckKeys = Object.keys(FIXED_TEST_DECKS) as TestDeckId[];
@@ -659,7 +796,7 @@ export class PackOpeningController extends Component {
         const uniqueCharPaths = Array.from(charPathsSet);
         const charTexMap = new Map<string, Texture2D>();
 
-        const totalNeeded = 10 + uniqueCharPaths.length;
+        const totalNeeded = 11 + uniqueCharPaths.length;
         let done = 0;
 
         const tryAssemble = () => {
@@ -680,6 +817,11 @@ export class PackOpeningController extends Component {
                 const siblingParent = this.node.scene ?? this.node;
                 this.ribbonView = new RibbonJetView(siblingParent, ribbonEff);
                 this.ribbonView.setEnabled(this.ribbonEnabled);
+            }
+            if (particleEff) {
+                const siblingParent = this.node.scene ?? this.node;
+                this.particleView = new OpeningParticleView(siblingParent, particleEff);
+                this.particleView.setEnabled(this.particlesEnabled);
             }
 
             const fallbackTex = charTexMap.values().next().value ?? mascotTex;
@@ -703,6 +845,13 @@ export class PackOpeningController extends Component {
                 },
                 this.reducedMotion,
                 this.getEffectiveCoarsePointer(),
+            );
+            this.particles.prepareForNewPack(
+                this.spread.openingGeneration,
+                initDeck.isGodPack,
+                this.getEffectiveCoarsePointer(),
+                this.reducedMotion,
+                true,
             );
             this.packMotion.triggerIntro(this.reducedMotion);
             this.tearDirty = true;
@@ -766,6 +915,11 @@ export class PackOpeningController extends Component {
             else console.error(e);
             markDone();
         });
+        resources.load('effects/opening-particles', EffectAsset, (e, a) => {
+            if (!e) particleEff = a;
+            else console.error(e);
+            markDone();
+        });
 
         for (const p of uniqueCharPaths) {
             resources.load(p, Texture2D, (err, asset) => {
@@ -785,6 +939,62 @@ export class PackOpeningController extends Component {
         if (!isGodPack) {
             this.packView.setTheme(themeId === 'solar-gold' ? 1 : 2);
         }
+    }
+
+    /** Projects local pouch coordinates `(lx%, ly%, localZCss)` through `MainCamera` into Canvas-local CSS `(sx, sy)`. */
+    private projectPackLocalToCanvasCss(
+        lxPercent: number,
+        lyPercent: number,
+        localZCss: number,
+        m: { rectWidth: number; rectHeight: number; pxToWorld: number },
+    ): [number, number] {
+        const dims = this.packView?.dims ?? DEFAULT_PACK_DIMENSIONS;
+        const localX = (lxPercent / 100 - 0.5) * dims.width;
+        const localY = (0.5 - lyPercent / 100) * dims.height;
+        const localZ = localZCss * m.pxToWorld;
+        this.tmpOriginWorld.set(localX, localY, localZ);
+        if (this.packRootAnchor) {
+            Vec3.transformMat4(this.tmpOriginWorld, this.tmpOriginWorld, this.packRootAnchor.worldMatrix);
+        }
+        if (!this.mainCamera) {
+            return [m.rectWidth * 0.5 + this.tmpOriginWorld.x / m.pxToWorld, m.rectHeight * 0.5 - this.tmpOriginWorld.y / m.pxToWorld];
+        }
+        const camW = this.mainCamera.camera?.width || m.rectWidth;
+        const camH = this.mainCamera.camera?.height || m.rectHeight;
+        this.mainCamera.worldToScreen(this.tmpOriginWorld, this.tmpOriginScreen);
+        return [
+            (this.tmpOriginScreen.x / camW) * m.rectWidth,
+            (1 - this.tmpOriginScreen.y / camH) * m.rectHeight,
+        ];
+    }
+
+    /** Captures exact current card pose (`worldPosition + 24px Z`) synchronously at `onCardRevealed` (`FX-13`). */
+    private projectCardRevealToCanvasCss(
+        instanceId: string,
+        m: { rectWidth: number; rectHeight: number; pxToWorld: number; packWidthCss: number },
+    ): { sx: number; sy: number; baseRadius: number } {
+        const item = this.spread.items.find((it) => it.instanceId === instanceId);
+        const f = item?.lastFrame;
+        const cssZ = f ? f.cssZ : 0;
+        const persp = STAGE_PERSP_FOCAL / Math.max(200, STAGE_PERSP_FOCAL - (cssZ + 24));
+        const baseRadius = m.packWidthCss * 0.34 * persp;
+
+        if (!this.mainCamera) {
+            const x = m.rectWidth * 0.5 + (f ? f.cssX : 0) * persp;
+            const y = m.rectHeight * 0.4 + (m.rectHeight * 0.1 + (f ? f.cssY : 0)) * persp;
+            return { sx: x, sy: y, baseRadius };
+        }
+
+        const wp = f ? f.worldPosition : [0, 0, 0];
+        this.tmpOriginWorld.set(wp[0], wp[1], wp[2] + 24 * m.pxToWorld);
+        const camW = this.mainCamera.camera?.width || m.rectWidth;
+        const camH = this.mainCamera.camera?.height || m.rectHeight;
+        this.mainCamera.worldToScreen(this.tmpOriginWorld, this.tmpOriginScreen);
+        return {
+            sx: (this.tmpOriginScreen.x / camW) * m.rectWidth,
+            sy: (1 - this.tmpOriginScreen.y / camH) * m.rectHeight,
+            baseRadius,
+        };
     }
 
     /* ---------- Unified Coordinates, Metrics & Strict 3D Raycast ---------- */
@@ -1320,6 +1530,13 @@ export class PackOpeningController extends Component {
             this.getEffectiveCoarsePointer(),
         );
         this.ribbonView?.hideAllMeshes();
+        this.particles.prepareForNewPack(
+            this.spread.openingGeneration,
+            deck.isGodPack,
+            this.getEffectiveCoarsePointer(),
+            this.reducedMotion,
+            false,
+        );
 
         this.tearDirty = true;
         this.syncTearImmediate();
@@ -1574,19 +1791,27 @@ export class PackOpeningController extends Component {
         this.ribbonDebugGfx = ribbonDbgNode.addComponent(Graphics);
         ribbonDbgNode.active = false;
 
+        // Particle emitter origin overlay (`FX-18`, hidden by default)
+        const particleDbgNode = new Node('ParticleDebugOverlay');
+        particleDbgNode.layer = Layers.Enum.UI_2D;
+        particleDbgNode.parent = controls;
+        particleDbgNode.addComponent(UITransform).setContentSize(1280, 720);
+        this.particleDebugGfx = particleDbgNode.addComponent(Graphics);
+        particleDbgNode.active = false;
+
         // Collapsible Debug Dock (hidden by default)
         const debugDock = new Node('DebugDock');
         this.debugDockNode = debugDock;
         debugDock.layer = Layers.Enum.UI_2D;
         debugDock.parent = controls;
-        debugDock.addComponent(UITransform).setContentSize(720, 186);
+        debugDock.addComponent(UITransform).setContentSize(720, 226);
         const dbgW = debugDock.addComponent(Widget);
         dbgW.isAlignBottom = true;
         dbgW.isAlignHorizontalCenter = true;
         dbgW.bottom = 78;
 
         // Row 1: 3 Fixed Test Decks
-        const r1Y = 66;
+        const r1Y = 84;
         const deckConfigs: Array<{ id: TestDeckId; label: string; x: number }> = [
             { id: 'mixed', label: 'Deck: Mixed', x: -210 },
             { id: 'foil-variant', label: 'Deck: Foil', x: -70 },
@@ -1606,7 +1831,7 @@ export class PackOpeningController extends Component {
         this.godBtnLabel = godBtn.label;
 
         // Row 2: Flow & Timing Controls
-        const r2Y = 30;
+        const r2Y = 48;
         this.makeButton(debugDock, 'FinishBtn', -235, r2Y, 102, 30, 'Finish Tear', () => {
             this.triggerFinishOpening();
         });
@@ -1614,6 +1839,7 @@ export class PackOpeningController extends Component {
             const m = this.computeMetrics(this.tmpViewport, this.tmpProj);
             void m;
             this.spread.skipToSpread(this.tmpViewport);
+            this.particles.bindGeneration(this.spread.openingGeneration);
             this.spreadView?.applyItems(this.spread.items);
             this.refreshUi();
         });
@@ -1631,12 +1857,13 @@ export class PackOpeningController extends Component {
         const redBtn = this.makeButton(debugDock, 'ReducedBtn', 214, r2Y, 122, 30, 'Reduced: OFF', () => {
             this.reducedMotion = !this.reducedMotion;
             this.spread.setReducedMotion(this.reducedMotion);
+            this.particles.setReducedMotion(this.reducedMotion);
             this.refreshUi();
         });
         this.reducedBtnLabel = redBtn.label;
 
         // Row 3: Ribbon Debug Controls (`JET-15`)
-        const r3Y = -6;
+        const r3Y = 12;
         const ribbonBtn = this.makeButton(debugDock, 'RibbonToggleBtn', -215, r3Y, 124, 30, 'Ribbon: ON', () => {
             this.ribbonEnabled = !this.ribbonEnabled;
             this.ribbonView?.setEnabled(this.ribbonEnabled);
@@ -1665,8 +1892,76 @@ export class PackOpeningController extends Component {
         });
         this.ribbonBoundsBtnLabel = boundsBtn.label;
 
-        // Row 4: Live Orbit / Ribbon / Frame Telemetry
-        this.debugInfoLabel = this.makeText(debugDock, 'DebugInfo', 'Stage: -- | Gen: 0', 0, -46, 13, 'center');
+        // Row 4: Particle Debug Controls (`FX-18`)
+        const r4Y = -24;
+        const fxBtn = this.makeButton(debugDock, 'ParticlesToggleBtn', -235, r4Y, 102, 30, 'FX: ON', () => {
+            this.particlesEnabled = !this.particlesEnabled;
+            this.particleView?.setEnabled(this.particlesEnabled);
+            this.refreshUi();
+        });
+        this.particlesBtnLabel = fxBtn.label;
+
+        const pLayerBtn = this.makeButton(debugDock, 'ParticleLayerBtn', -114, r4Y, 122, 30, 'FX-L: ALL', () => {
+            const cur = this.particleView?.getLayerVisibility() ?? { rings: true, sparks: true, confetti: true };
+            if (cur.rings && cur.sparks && cur.confetti) {
+                this.particleView?.setLayerVisibility({ rings: true, sparks: false, confetti: false });
+            } else if (cur.rings && !cur.sparks) {
+                this.particleView?.setLayerVisibility({ rings: false, sparks: true, confetti: false });
+            } else if (cur.sparks && !cur.confetti) {
+                this.particleView?.setLayerVisibility({ rings: false, sparks: false, confetti: true });
+            } else {
+                this.particleView?.setLayerVisibility({ rings: true, sparks: true, confetti: true });
+            }
+            this.refreshUi();
+        });
+        this.particleLayerBtnLabel = pLayerBtn.label;
+
+        this.makeButton(debugDock, 'TestBurstBtn', 0, r4Y, 92, 30, 'Test Burst', () => {
+            const m = this.computeMetrics(this.tmpViewport, this.tmpProj);
+            const [mx, my] = this.projectPackLocalToCanvasCss(50, 16, 20, m);
+            this.particles.emitDebugTestBurst(
+                mx,
+                my,
+                m.packWidthCss,
+                this.packView?.getGodPack() ?? false,
+                this.getEffectiveCoarsePointer(),
+            );
+            this.refreshUi();
+        });
+
+        const previewBtn = this.makeButton(debugDock, 'PreviewRarityBtn', 118, r4Y, 128, 30, 'Preview: Foil', () => {
+            const presets: Array<{ rarity: CardRarity; foil: CardFoilVariant; label: string }> = [
+                { rarity: 'common', foil: 'reverse', label: 'Preview: Foil' },
+                { rarity: 'rare', foil: 'none', label: 'Preview: Rare' },
+                { rarity: 'holo', foil: 'none', label: 'Preview: Holo' },
+                { rarity: 'ultra', foil: 'none', label: 'Preview: Ultra' },
+                { rarity: 'secret', foil: 'none', label: 'Preview: Secret' },
+            ];
+            const spec = presets[this.particlePreviewIdx % presets.length];
+            this.particlePreviewIdx = (this.particlePreviewIdx + 1) % presets.length;
+            const m = this.computeMetrics(this.tmpViewport, this.tmpProj);
+            this.particles.emitDebugRevealPreview(
+                spec.rarity,
+                spec.foil,
+                m.rectWidth * 0.5,
+                m.rectHeight * 0.5,
+                m.packWidthCss * 0.34,
+                this.getEffectiveCoarsePointer(),
+            );
+            if (this.particlePreviewBtnLabel) {
+                this.particlePreviewBtnLabel.string = spec.label;
+            }
+            this.refreshUi();
+        });
+        this.particlePreviewBtnLabel = previewBtn.label;
+
+        const origBtn = this.makeButton(debugDock, 'OriginsBtn', 238, r4Y, 96, 30, 'Origins: OFF', () => {
+            this.setParticleOriginsVisible(!this.particleOriginsVisible);
+        });
+        this.particleOriginsBtnLabel = origBtn.label;
+
+        // Row 5: Live Orbit / Ribbon / Particles / Frame Telemetry
+        this.debugInfoLabel = this.makeText(debugDock, 'DebugInfo', 'Stage: -- | Gen: 0', 0, -68, 13, 'center');
 
         this.rescaleUiForViewport();
         this.refreshUi();
@@ -1685,6 +1980,50 @@ export class PackOpeningController extends Component {
         return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
             ? window.matchMedia('(pointer: coarse)').matches
             : false;
+    }
+
+    private setParticleOriginsVisible(visible: boolean): void {
+        this.particleOriginsVisible = visible;
+        if (this.particleDebugGfx) {
+            this.particleDebugGfx.node.active = visible;
+            if (!visible) {
+                this.particleDebugGfx.clear();
+            } else {
+                const m = this.computeMetrics(this.tmpViewport, this.tmpProj);
+                this.renderParticleDebugOverlay(m);
+            }
+        }
+        this.refreshUi();
+    }
+
+    private renderParticleDebugOverlay(m: { rectWidth: number; rectHeight: number }): void {
+        const gfx = this.particleDebugGfx;
+        if (!gfx || !this.particleOriginsVisible) return;
+        gfx.clear();
+
+        const uiTrans = this.node.getComponent(UITransform);
+        const uiW = uiTrans?.width || 1280;
+        const uiH = uiTrans?.height || 720;
+
+        for (let i = 0; i < this.particles.originMarkers.length; i++) {
+            const mk = this.particles.originMarkers[i];
+            if (mk.ttl <= 0) continue;
+            const ux = (mk.x / m.rectWidth - 0.5) * uiW;
+            const uy = (0.5 - mk.y / m.rectHeight) * uiH;
+            gfx.strokeColor =
+                mk.source === 'pack-burst'
+                    ? new Color(255, 212, 84, 240)
+                    : mk.source === 'card-reveal'
+                      ? new Color(255, 102, 220, 240)
+                      : new Color(92, 230, 255, 240);
+            gfx.lineWidth = 2;
+            gfx.circle(ux, uy, 8);
+            gfx.moveTo(ux - 11, uy);
+            gfx.lineTo(ux + 11, uy);
+            gfx.moveTo(ux, uy - 11);
+            gfx.lineTo(ux, uy + 11);
+            gfx.stroke();
+        }
     }
 
     private setRibbonBoundsVisible(visible: boolean): void {
@@ -1851,6 +2190,23 @@ export class PackOpeningController extends Component {
         if (this.ribbonBoundsBtnLabel) {
             this.ribbonBoundsBtnLabel.string = this.ribbonBoundsVisible ? 'Bounds: ON' : 'Bounds: OFF';
         }
+        if (this.particlesBtnLabel) {
+            this.particlesBtnLabel.string = this.particlesEnabled ? 'FX: ON' : 'FX: OFF';
+        }
+        if (this.particleLayerBtnLabel) {
+            const l = this.particleView?.getLayerVisibility() ?? { rings: true, sparks: true, confetti: true };
+            this.particleLayerBtnLabel.string =
+                l.rings && l.sparks && l.confetti
+                    ? 'FX-L: ALL'
+                    : l.rings
+                      ? 'FX-L: Ring'
+                      : l.sparks
+                        ? 'FX-L: Spark'
+                        : 'FX-L: Confetti';
+        }
+        if (this.particleOriginsBtnLabel) {
+            this.particleOriginsBtnLabel.string = this.particleOriginsVisible ? 'Origins: ON' : 'Origins: OFF';
+        }
         this.deckButtons.forEach((gfx, id) => {
             this.paintButtonBg(gfx, 130, 30, this.activeDeckId === id);
         });
@@ -1858,7 +2214,8 @@ export class PackOpeningController extends Component {
             const dc = director.root?.device?.numDrawCalls ?? 0;
             const orbitS = this.spread.orbitStartedAtSec !== null ? this.spread.orbitStartedAtSec.toFixed(2) : '--';
             const ribV = this.ribbonView?.getTelemetry().vertexCount ?? 0;
-            this.debugInfoLabel.string = `Gen ${this.spread.openingGeneration} | Orbit@${orbitS}s | Rib ${this.ribbonJet.activeBandCount}/32 V:${ribV} | DC:${dc} (${this.cpuUpdateMs.toFixed(2)}ms)`;
+            const pTel = this.particles.getTelemetry();
+            this.debugInfoLabel.string = `Gen ${this.spread.openingGeneration} | Orbit@${orbitS}s | Rib ${this.ribbonJet.activeBandCount}/32 V:${ribV} | FX C:${pTel.visibleConfettiCount}/${pTel.activeConfettiCount} S:${pTel.activeSparkCount} R:${pTel.activeRingCount} | DC:${dc} (${this.cpuUpdateMs.toFixed(2)}ms)`;
         }
     }
 
@@ -2075,6 +2432,42 @@ export class PackOpeningController extends Component {
                             activeDrawCallsEstimate: rTel?.activeDrawCallsEstimate ?? 0,
                         };
                     })(),
+                    particles: (() => {
+                        const simTel = this.particles.getTelemetry();
+                        const vTel = this.particleView?.getTelemetry();
+                        return {
+                            enabled: this.particlesEnabled,
+                            layers: this.particleView?.getLayerVisibility() ?? {
+                                rings: true,
+                                sparks: true,
+                                confetti: true,
+                            },
+                            originsVisible: this.particleOriginsVisible,
+                            activeConfettiCount: simTel.activeConfettiCount,
+                            insidePouchConfettiCount: simTel.insidePouchConfettiCount,
+                            visibleConfettiCount: simTel.visibleConfettiCount,
+                            activeSparkCount: simTel.activeSparkCount,
+                            activeRingCount: simTel.activeRingCount,
+                            pendingRingCount: simTel.pendingRingCount,
+                            sparkCarry: simTel.sparkCarry,
+                            totalEmittedSparks: simTel.totalEmittedSparks,
+                            totalLaunchedConfetti: simTel.totalLaunchedConfetti,
+                            totalEmittedRings: simTel.totalEmittedRings,
+                            tearSparkCount: simTel.tearSparkCount,
+                            packBurstSparkCount: simTel.packBurstSparkCount,
+                            revealSparkCount: simTel.revealSparkCount,
+                            poolCapacity: simTel.poolCapacity,
+                            poolOverflowCount: simTel.poolOverflowCount,
+                            droppedParticleCount: simTel.droppedParticleCount,
+                            vertexCount: vTel?.vertexCount ?? 0,
+                            indexCount: vTel?.indexCount ?? 0,
+                            meshUploadCount: vTel?.meshUploadCount ?? 0,
+                            activeDrawCalls: vTel?.activeDrawCalls ?? 0,
+                            simulationCpuMs: simTel.simulationCpuMs,
+                            geometryCpuMs: vTel?.geometryCpuMs ?? 0,
+                            uploadCpuMs: vTel?.uploadCpuMs ?? 0,
+                        };
+                    })(),
                     eventLog: this.eventLog.slice(),
                 };
             },
@@ -2092,6 +2485,7 @@ export class PackOpeningController extends Component {
             setReducedMotion: (enabled: boolean) => {
                 this.reducedMotion = enabled;
                 this.spread.setReducedMotion(enabled);
+                this.particles.setReducedMotion(enabled);
                 this.refreshUi();
             },
             setPaused: (paused: boolean) => {
@@ -2121,10 +2515,48 @@ export class PackOpeningController extends Component {
             setRibbonBoundsVisible: (visible: boolean) => {
                 this.setRibbonBoundsVisible(visible);
             },
+            setParticlesEnabled: (enabled: boolean) => {
+                this.particlesEnabled = enabled;
+                this.particleView?.setEnabled(enabled);
+                this.refreshUi();
+            },
+            setParticleLayers: (layers: { rings?: boolean; sparks?: boolean; confetti?: boolean }) => {
+                this.particleView?.setLayerVisibility(layers);
+                this.refreshUi();
+            },
+            setParticleOriginsVisible: (visible: boolean) => {
+                this.setParticleOriginsVisible(visible);
+            },
+            emitTestBurst: () => {
+                const m = this.computeMetrics(this.tmpViewport, this.tmpProj);
+                const [mx, my] = this.projectPackLocalToCanvasCss(50, 16, 20, m);
+                this.particles.emitDebugTestBurst(
+                    mx,
+                    my,
+                    m.packWidthCss,
+                    this.packView?.getGodPack() ?? false,
+                    this.getEffectiveCoarsePointer(),
+                );
+                this.refreshUi();
+            },
+            previewRevealParticles: (rarity: CardRarity, foilVariant: CardFoilVariant = 'none') => {
+                const m = this.computeMetrics(this.tmpViewport, this.tmpProj);
+                const ok = this.particles.emitDebugRevealPreview(
+                    rarity,
+                    foilVariant,
+                    m.rectWidth * 0.5,
+                    m.rectHeight * 0.5,
+                    m.packWidthCss * 0.34,
+                    this.getEffectiveCoarsePointer(),
+                );
+                this.refreshUi();
+                return ok;
+            },
             finishTear: () => this.triggerFinishOpening(),
             skipToSpread: () => {
                 this.computeMetrics(this.tmpViewport, this.tmpProj);
                 this.spread.skipToSpread(this.tmpViewport);
+                this.particles.bindGeneration(this.spread.openingGeneration);
                 this.spreadView?.applyItems(this.spread.items);
                 this.refreshUi();
             },

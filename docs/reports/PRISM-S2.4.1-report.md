@@ -10,8 +10,8 @@
 ## 1. 原版参考基准采集（`JET-01`）
 
 从只读原工程通过本地 HTTP (`127.0.0.1:8767`) + 无头 Chromium 采集 `local/reference/s2.4.1/orig-s241-reference.json` 及对照截图（`CAPTURE_ORIG_S241_OK {"outPath":"F:\\proj\\PRISM-HOLO-Cocos\\local\\reference\\s2.4.1\\orig-s241-reference.json","sealedBands":0,"ltr50Bands":0,"wait3sBands":31,"coarseSeams":18,"reducedBurstVis":"hidden"}`）：
-- **核心算法来源**（`src/main.js:655-855, 1660-1765, 1960-1985, 2065-2205`）：32 道彩虹条带 (`RAINBOW_PALETTE` 7 色循环 + 随机相位偏移)、33 条共享波浪边界 (`ox = 3 + 94*j/32`, `phase = j*0.7 + rand(-0.2,0.2)`, 三角函数叠加与 `waveCarry` 喷射加速)、`jetGlowSpring`（240Hz、`response=0.5, damping=0`）、每条带的 `growth` 弹簧（`response=0.4, damping=0.3`）、撕裂微冲量 `deltaProgress * 6`、`lightenHex(color, 0.7)` 根亮端色、Fine 径向透明遮罩（`JET_SPAN=1500`）与 `0.92s` 喷射排空。
-- **精细模式 / 粗糙指针 / Reduced Motion**：Fine 模式步长 `step = 1.8`、生成 0.4 SVG 宽白色接缝高光、`blur` 外晕及 10 个内部光点；Coarse 模式（`pointer: coarse`）切换 `step = 3.5`、跳过白缝与外晕、保留 32 道主体彩带与 10 个内部光点；Reduced Motion 冻结 `animT = 0` 与 `waveamp = 0`（短虹晕存根）并在爆破瞬间直接隐藏。
+- **核心算法来源**（`src/main.js:655-855, 1660-1765, 1960-1985, 2065-2205`）：32 道彩虹条带 (`RAINBOW_PALETTE` 7 色循环 + 随机相位偏移)、33 条共享波浪边界 (`ox = 3 + 94*j/32`, `phase = j*0.35 + rand(-0.1,0.1)`, 三角函数叠加与 `waveCarry` 喷射加速)、`jetGlowSpring`（240Hz、`response=0.5, damping=0`）、每条带的 `growth` 弹簧（`response=0.4, damping=0.3`）、撕裂微冲量 `deltaProgress * 6`、`lightenHex(color, 0.7)` 根亮端色、Fine 径向透明遮罩（`JET_SPAN=1500`）与 `0.92s` 喷射排空。
+- **精细模式 / 粗糙指针 / Reduced Motion**：Fine 模式步长 `JET_STEP_FINE = 2.5`、生成 0.4 SVG 宽白色接缝高光、`blur` 外晕及 10 个内部光点；Coarse 模式（`pointer: coarse`）切换 `JET_STEP_COARSE = 3.5`、跳过白缝与外晕、保留 32 道主体彩带与 10 个内部光点；Reduced Motion 下冻结 `animT = 0`（沿用实际 `pointAlongEdge` 静止波形曲线，射程收缩为短虹晕存根 `45 + topRoom * 0.6`）并在爆破瞬间直接隐藏。
 
 ---
 
@@ -22,7 +22,7 @@
 - [RibbonJetGeometry.ts](file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/effects/RibbonJetGeometry.ts)：预分配 `RibbonMeshBuffer`（`positions` / `uvs` / `colors` RGBA 0..1 / `Uint16` `indices`）与 `RibbonJetGeometryBuilder`，单次遍历采样 33 条共享边并用双指针距离并合对左右不等 `iStart` / `len` 的条带进行无裂缝三角化；同步产出柔和外晕裙边（`glowMesh`）、合并白缝（`seamsMesh`）和 10 个光点四边形（`motesMesh`）及分段耗时统计（`curveSampleMs` / `triangulateMs`）。
 
 ### 2.2 Cocos 3.8.8 渲染适配层与着色器
-- [ribbon-jet.effect](file:///F:/proj/PRISM-HOLO-Cocos/assets/resources/effects/ribbon-jet.effect)：基于 Creator 3.8.8 `legacy/input` + `legacy/output`（`CCFragOutput`）编写；`technique 0 (ribbon-bands)` 在着色器内完成 SVG 空间径向距离 `r` 与 `u_fadeStops` 四段 `smoothstep` 衰减及整体 `u_glowAlpha` 缩放；`technique 1 (ribbon-motes)` 按 QUAD UV 计算径向发光衰减与白心提亮；均启用 `cullMode: none`、`depthTest: true`、`depthWrite: false` 与标准 Alpha 混合（避免高亮度饱和叠加泛白）。
+- [ribbon-jet.effect](file:///F:/proj/PRISM-HOLO-Cocos/assets/resources/effects/ribbon-jet.effect)：基于 Creator 3.8.8 `legacy/input` + `legacy/output`（`CCFragOutput`）编写；`technique 0 (ribbon-bands)` 在着色器内完成 SVG 空间径向距离与 `fadeStops` 四段**线性插值（Linear）**透明衰减及整体 `glowAlpha` 缩放；`technique 1 (ribbon-motes)` 按 QUAD UV 计算径向发光衰减与白心提亮；均启用 `cullMode: none`、`depthTest: true`、`depthWrite: false` 与标准 Alpha 混合（避免高亮度饱和叠加泛白）。
 - [DynamicRibbonMesh.ts](file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/cocos/effects/DynamicRibbonMesh.ts)：参照 Creator 3.8.8 `IDynamicGeometry.colors` 接口封装 4 分量 RGBA 动态网格创建与子网格就地更新，支持超出初始容量时自动扩容重建（上限受 `UINT16_MAX_INDEX + 1 = 65536` 约束）及零帧更新时清理隐藏。
 - [RibbonJetView.ts](file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/cocos/effects/RibbonJetView.ts)：在场景根节点下创建独立于 `PackRootAnchor` 的兄弟节点 `RibbonAnchorRoot` 与 4 个动态 `MeshRenderer` 子节点（Glow、Bands、Seams、Motes），按 `frozenAnchor` 同步位置/欧拉角/挤压缩放，支持图层隔离模式（`all` / `band-only` / `seam-only` / `glow-only` / `mote-only`）与性能计时采集。
 
@@ -39,7 +39,8 @@
 ## 3. 坐标系、空间遮挡与视觉对照说明
 
 - **数学一致性与视觉等价说明**：
-  - 数值规则（7 色序列、32 带/33 边、240Hz 弹簧参数、Radial Fade `1500`、Fine `step=1.8` / Coarse `step=3.5`、10 Mote 随机重生、Burst `0.92s` 排空及 `exp(-dt/0.05)` 锚点衰减）与原版完全一致。
+  - 数值规则（7 色序列、32 带/33 边、240Hz 弹簧参数、Radial Fade `1500`、Fine `JET_STEP_FINE = 2.5` / Coarse `JET_STEP_COARSE = 3.5`、10 Mote 随机重生、Burst `0.92s` 排空及 `exp(-dt/0.05)` 锚点衰减）与原版一致。
+  - **已记录边界风险（留至 S5 验证）**：`RibbonJetView` 当前按固定 `maxSamplesPerEdge = 160` 预分配每条边界采样容量；在极端超宽/超高视口比下可能触发单边采样截断保护，将在 S5 极端分辨率专项测试中核验。
   - 视觉实现上由原版 SVG `<feGaussianBlur>` + CSS `mask-image` 等价移植为 Cocos 动态顶点属性渐变 + GPU 片元径向衰减着色器 + 外扩低透明度柔光裙边（Glow Mesh）。
 - **深度遮挡关系**：`RibbonAnchorRoot` 位于铝箔袋开口后方（`localZWorld = -6 * pxToWorld`），`depthTest: true` / `depthWrite: false`：未撕开的铝箔正面自然遮挡光流根部；撕裂缺口处显露动态彩带；爆破后飞离封条在前、5 张弹出的卡牌沿各自相机深度顺畅穿过光流区域；未改动现有 `PackPrototype.scene`、`CardPrototype.scene`、`DynamicPackMesh.ts` 与 `builder.json`。
 

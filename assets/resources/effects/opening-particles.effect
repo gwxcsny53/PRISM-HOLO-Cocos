@@ -1,0 +1,145 @@
+CCEffect %{
+  techniques:
+  - name: particle-rings
+    passes:
+    - vert: opening-particles-vs:vert
+      frag: opening-particles-fs:fragRings
+      rasterizerState:
+        cullMode: none
+      depthStencilState:
+        depthTest: false
+        depthWrite: false
+      blendState:
+        targets:
+        - blend: true
+          blendSrc: src_alpha
+          blendDst: one_minus_src_alpha
+          blendSrcAlpha: src_alpha
+          blendDstAlpha: one_minus_src_alpha
+  - name: particle-sparks
+    passes:
+    - vert: opening-particles-vs:vert
+      frag: opening-particles-fs:fragSparks
+      rasterizerState:
+        cullMode: none
+      depthStencilState:
+        depthTest: false
+        depthWrite: false
+      blendState:
+        targets:
+        - blend: true
+          blendSrc: src_alpha
+          blendDst: one_minus_src_alpha
+          blendSrcAlpha: src_alpha
+          blendDstAlpha: one_minus_src_alpha
+  - name: particle-confetti
+    passes:
+    - vert: opening-particles-vs:vert
+      frag: opening-particles-fs:fragConfetti
+      rasterizerState:
+        cullMode: none
+      depthStencilState:
+        depthTest: false
+        depthWrite: false
+      blendState:
+        targets:
+        - blend: true
+          blendSrc: src_alpha
+          blendDst: one_minus_src_alpha
+          blendSrcAlpha: src_alpha
+          blendDstAlpha: one_minus_src_alpha
+}%
+
+CCProgram opening-particles-vs %{
+  precision highp float;
+  #include <legacy/input>
+  #include <builtin/uniforms/cc-global>
+  #include <legacy/decode-base>
+  #include <legacy/local-batch>
+
+  in vec4 a_color;
+
+  out vec2 v_uv;
+  out vec4 v_color;
+  out float v_meta;
+
+  vec4 vert () {
+    vec4 position;
+    CCVertInput(position);
+
+    mat4 matWorld;
+    CCGetWorldMatrix(matWorld);
+
+    v_uv = a_texCoord;
+    v_color = a_color;
+    v_meta = position.z;
+
+    return cc_matProj * (cc_matView * matWorld) * position;
+  }
+}%
+
+CCProgram opening-particles-fs %{
+  precision highp float;
+  #include <legacy/output>
+
+  in vec2 v_uv;
+  in vec4 v_color;
+  in float v_meta;
+
+  // Exact Euclidean SDF to 4-point star `M0-tip L inner-inner L tip 0 ...` in symmetric quadrant-I wedge
+  float sdfFourPointStar (vec2 uv, float tip, float inner) {
+    vec2 a = abs(uv);
+    vec2 p = vec2(max(a.x, a.y), min(a.x, a.y));
+    vec2 B = vec2(tip, 0.0);
+    vec2 A = vec2(inner, inner);
+    vec2 ba = A - B;
+    vec2 pa = p - B;
+    float h = clamp(dot(pa, ba) / max(1e-5, dot(ba, ba)), 0.0, 1.0);
+    float dist = length(pa - ba * h);
+    float outsideDot = (p.x - B.x) * inner + (p.y - B.y) * (tip - inner);
+    return outsideDot >= 0.0 ? dist : -dist;
+  }
+
+  float sdfRoundRect (vec2 uv, vec2 halfExt, float radius) {
+    vec2 q = abs(uv) - (halfExt - vec2(radius));
+    return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+  }
+
+  vec4 fragRings () {
+    float coreRatio = clamp(v_uv.x, 0.0, 0.99);
+    float d = abs(v_uv.y);
+    float edgeAlpha = 1.0 - smoothstep(coreRatio, 1.0, d);
+    float finalAlpha = clamp(v_color.a * edgeAlpha, 0.0, 1.0);
+    if (finalAlpha < 0.004) discard;
+    return CCFragOutput(vec4(v_color.rgb, finalAlpha));
+  }
+
+  vec4 fragSparks () {
+    float aa = clamp((v_meta + 10.0) * 10.0, 0.25, 3.0);
+    float sdf = sdfFourPointStar(v_uv, 7.0, 1.4);
+    float coverage = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, sdf);
+    float finalAlpha = clamp(v_color.a * coverage, 0.0, 1.0);
+    if (finalAlpha < 0.004) discard;
+    return CCFragOutput(vec4(v_color.rgb, finalAlpha));
+  }
+
+  vec4 fragConfetti () {
+    float shapeIdx = floor(v_meta / 10.0 + 0.01);
+    float aa = clamp(v_meta - shapeIdx * 10.0, 0.2, 2.5);
+    float sdf = 0.0;
+    if (shapeIdx < 0.5) {
+      // Circle radius = 4.4 CSS px
+      sdf = length(v_uv) - 4.4;
+    } else if (shapeIdx < 1.5) {
+      // Rounded Rectangle: 6.8 x 12 CSS px, radius 2
+      sdf = sdfRoundRect(v_uv, vec2(3.4, 6.0), 2.0);
+    } else {
+      // 4-Point Confetti Star: tip = 6.0, inner = 1.3 CSS px
+      sdf = sdfFourPointStar(v_uv, 6.0, 1.3);
+    }
+    float coverage = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, sdf);
+    float finalAlpha = clamp(v_color.a * coverage, 0.0, 1.0);
+    if (finalAlpha < 0.004) discard;
+    return CCFragOutput(vec4(v_color.rgb, finalAlpha));
+  }
+}%

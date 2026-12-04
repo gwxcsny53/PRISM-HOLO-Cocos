@@ -109,6 +109,11 @@ export class OpeningParticleView {
         }
     }
 
+    public setCameraShakeOffset(shakeXCss: number, shakeYCss: number): void {
+        if (this.destroyed || !this.cameraNode.isValid) return;
+        this.cameraNode.setPosition(-shakeXCss, shakeYCss, 1000);
+    }
+
     public getEnabled(): boolean {
         return this.enabled;
     }

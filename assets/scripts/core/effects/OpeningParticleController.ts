@@ -18,6 +18,8 @@ import {
     getConfettiPoolCount,
     getPackBurstRingSpecs,
     getPackBurstSparkPreset,
+    getReservedLuckArmPreset,
+    getReservedShakePackSparkPreset,
     parseHexColor01,
 } from './ParticlePresets';
 import {
@@ -26,7 +28,7 @@ import {
     packLocalToStageCoords,
 } from './ParticleProjection';
 
-export type ParticleEmissionSource = 'tear-tip' | 'pack-burst' | 'card-reveal' | 'debug';
+export type ParticleEmissionSource = 'tear-tip' | 'pack-burst' | 'card-reveal' | 'shake-peek' | 'luck-awaken' | 'debug';
 
 export interface SparkParticle {
     x: number;
@@ -123,6 +125,9 @@ export interface ParticlePoolTelemetry {
     tearSparkCount: number;
     packBurstSparkCount: number;
     revealSparkCount: number;
+    peekSparkCount: number;
+    luckSparkCount: number;
+    luckRingCount: number;
     poolCapacity: { confetti: number; sparks: number; rings: number };
     poolOverflowCount: number;
     droppedParticleCount: number;
@@ -236,6 +241,9 @@ export class OpeningParticleController {
     public tearSparkCount = 0;
     public packBurstSparkCount = 0;
     public revealSparkCount = 0;
+    public peekSparkCount = 0;
+    public luckSparkCount = 0;
+    public luckRingCount = 0;
     public poolOverflowCount = 0;
     public droppedParticleCount = 0;
     public simulationCpuMs = 0;
@@ -325,6 +333,12 @@ export class OpeningParticleController {
             return;
         }
 
+        this.configureConfettiPool(openingGeneration, isGodPack, coarsePointer);
+    }
+
+    /** Configures confetti slots cleanly without resetting `lastBurstGeneration` idempotency. */
+    private configureConfettiPool(openingGeneration: number, isGodPack: boolean, coarsePointer: boolean): void {
+        this.preparedGeneration = openingGeneration;
         const count = getConfettiPoolCount(coarsePointer, isGodPack);
         while (this.confetti.length < count && this.confetti.length < MAX_CONFETTI_CAP) {
             this.confetti.push(createEmptyConfetti());
@@ -400,6 +414,7 @@ export class OpeningParticleController {
         source: ParticleEmissionSource = 'debug',
         generation = this.currentGeneration,
     ): number {
+        if (generation !== this.currentGeneration) return 0;
         if (this.reducedMotion || !Number.isFinite(sx) || !Number.isFinite(sy)) return 0;
         const count = Math.max(0, Math.floor(overrideCount ?? preset.count));
         if (count === 0) return 0;
@@ -440,6 +455,8 @@ export class OpeningParticleController {
         if (source === 'tear-tip') this.tearSparkCount += emitted;
         else if (source === 'pack-burst') this.packBurstSparkCount += emitted;
         else if (source === 'card-reveal') this.revealSparkCount += emitted;
+        else if (source === 'shake-peek') this.peekSparkCount += emitted;
+        else if (source === 'luck-awaken') this.luckSparkCount += emitted;
         return emitted;
     }
 
@@ -455,6 +472,7 @@ export class OpeningParticleController {
         source: ParticleEmissionSource,
         generation: number,
     ): boolean {
+        if (generation !== this.currentGeneration) return false;
         if (this.reducedMotion || !Number.isFinite(sx) || !Number.isFinite(sy)) return false;
         const ring = this.allocRingSlot();
         if (!ring) {
@@ -474,6 +492,7 @@ export class OpeningParticleController {
         ring.emissionSource = source;
         ring.openingGeneration = generation;
         this.totalEmittedRings++;
+        if (source === 'luck-awaken') this.luckRingCount++;
         return true;
     }
 
@@ -487,6 +506,7 @@ export class OpeningParticleController {
         reducedMotion: boolean,
         generation = this.currentGeneration,
     ): number {
+        if (generation !== this.currentGeneration) return 0;
         this.reducedMotion = reducedMotion;
         if (reducedMotion || stageBeforeTear !== 'idle' || progress <= 0 || deltaProgress <= 0) {
             return 0;
@@ -511,16 +531,16 @@ export class OpeningParticleController {
         burstScreenX: number,
         burstScreenY: number,
     ): void {
-        this.reducedMotion = reducedMotion;
         if (openingGeneration !== this.currentGeneration) return;
+        this.reducedMotion = reducedMotion;
         if (this.lastBurstGeneration === openingGeneration) return;
         this.lastBurstGeneration = openingGeneration;
 
         if (reducedMotion) return;
 
-        // Re-ensure confetti pool matches current deck/pointer settings if prepare wasn't updated after toggle
+        // Re-ensure confetti pool matches current deck/pointer settings without resetting idempotency
         if (this.preparedGeneration !== openingGeneration || this.preparedConfettiCount === 0) {
-            this.prepareForNewPack(openingGeneration, isGodPack, coarsePointer, false, false);
+            this.configureConfettiPool(openingGeneration, isGodPack, coarsePointer);
         }
 
         // Launch confetti (`main.js:896-922`)
@@ -597,8 +617,9 @@ export class OpeningParticleController {
         coarsePointer: boolean,
         reducedMotion: boolean,
     ): boolean {
+        if (openingGeneration !== this.currentGeneration) return false;
         this.reducedMotion = reducedMotion;
-        if (reducedMotion || openingGeneration !== this.currentGeneration) return false;
+        if (reducedMotion) return false;
 
         const key = `${openingGeneration}:${instanceId}`;
         if (this.revealedKeys.has(key)) return false;
@@ -625,6 +646,60 @@ export class OpeningParticleController {
         }
         this.emitScreenSparks(screenX, screenY, preset.sparks, preset.sparks.count, 'card-reveal', openingGeneration);
         return true;
+    }
+
+    /** Formal S2.4.3 Shake-Pack Peek slit sparks (`main.js:1048-1061`). */
+    public emitShakePeekSparks(
+        openingGeneration: number,
+        topRarity: CardRarity,
+        isGodPack: boolean,
+        screenPoints: readonly { x: number; y: number }[],
+        reducedMotion: boolean,
+    ): number {
+        if (openingGeneration !== this.currentGeneration) return 0;
+        this.reducedMotion = reducedMotion;
+        if (reducedMotion || screenPoints.length === 0) return 0;
+
+        const preset = getReservedShakePackSparkPreset(topRarity, isGodPack);
+        let emitted = 0;
+        for (let i = 0; i < screenPoints.length; i++) {
+            const pt = screenPoints[i];
+            emitted += this.emitScreenSparks(pt.x, pt.y, preset, preset.count, 'shake-peek', openingGeneration);
+        }
+        return emitted;
+    }
+
+    /** Formal S2.4.3 Luck-Armed 360° awakening gold-green twin rings & sparks (`main.js:1594-1608`). */
+    public emitLuckAwakenBurst(
+        openingGeneration: number,
+        screenX: number,
+        screenY: number,
+        packWidthCss: number,
+        coarsePointer: boolean,
+        reducedMotion: boolean,
+    ): number {
+        if (openingGeneration !== this.currentGeneration) return 0;
+        this.reducedMotion = reducedMotion;
+        if (reducedMotion || !Number.isFinite(screenX) || !Number.isFinite(screenY)) return 0;
+
+        const preset = getReservedLuckArmPreset(packWidthCss, coarsePointer);
+        this.recordOriginMarker(screenX, screenY, 'luck-awaken');
+        for (let i = 0; i < preset.rings.length; i++) {
+            const rs = preset.rings[i];
+            this.pushShockRing(
+                screenX,
+                screenY,
+                rs.r0,
+                rs.r1,
+                rs.age,
+                rs.life,
+                rs.color,
+                rs.width,
+                'luck-awaken',
+                openingGeneration,
+            );
+        }
+        return this.emitScreenSparks(screenX, screenY, preset.sparks, preset.sparks.count, 'luck-awaken', openingGeneration);
     }
 
     /** Debug-only burst preview (`FX-18`): never modifies card revealed state or pack burst idempotency. */
@@ -808,6 +883,9 @@ export class OpeningParticleController {
         tearSparkCount: 0,
         packBurstSparkCount: 0,
         revealSparkCount: 0,
+        peekSparkCount: 0,
+        luckSparkCount: 0,
+        luckRingCount: 0,
         poolCapacity: { confetti: 0, sparks: 0, rings: 0 },
         poolOverflowCount: 0,
         droppedParticleCount: 0,
@@ -851,6 +929,9 @@ export class OpeningParticleController {
         out.tearSparkCount = this.tearSparkCount;
         out.packBurstSparkCount = this.packBurstSparkCount;
         out.revealSparkCount = this.revealSparkCount;
+        out.peekSparkCount = this.peekSparkCount;
+        out.luckSparkCount = this.luckSparkCount;
+        out.luckRingCount = this.luckRingCount;
         out.poolCapacity.confetti = this.confetti.length;
         out.poolCapacity.sparks = this.sparks.length;
         out.poolCapacity.rings = this.rings.length;

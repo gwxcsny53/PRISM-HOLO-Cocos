@@ -1,0 +1,134 @@
+CCEffect %{
+  techniques:
+  - name: stage-flare
+    passes:
+    - vert: stage-feedback-vs:vert
+      frag: stage-feedback-fs:fragFlare
+      rasterizerState:
+        cullMode: none
+      depthStencilState:
+        depthTest: false
+        depthWrite: false
+      blendState:
+        targets:
+        - blend: true
+          blendSrc: one_minus_dst_color
+          blendDst: one
+          blendSrcAlpha: zero
+          blendDstAlpha: one
+      properties:
+        flareParams: { value: [0.0, 0.0, 0.0, 0.0] }
+  - name: pack-aura
+    passes:
+    - vert: stage-feedback-vs:vert
+      frag: stage-feedback-fs:fragAura
+      rasterizerState:
+        cullMode: none
+      depthStencilState:
+        depthTest: true
+        depthWrite: false
+      blendState:
+        targets:
+        - blend: true
+          blendSrc: src_alpha
+          blendDst: one_minus_src_alpha
+          blendSrcAlpha: src_alpha
+          blendDstAlpha: one_minus_src_alpha
+      properties:
+        auraColor: { value: [1.0, 0.77, 0.22, 0.58] }
+        auraParams: { value: [0.0, 0.0, 0.0, 0.0] }
+}%
+
+CCProgram stage-feedback-vs %{
+  precision highp float;
+  #include <legacy/input>
+  #include <builtin/uniforms/cc-global>
+  #include <legacy/decode-base>
+  #include <legacy/local-batch>
+
+  out vec2 v_uv;
+
+  vec4 vert () {
+    vec4 position;
+    CCVertInput(position);
+
+    mat4 matWorld;
+    CCGetWorldMatrix(matWorld);
+
+    v_uv = a_texCoord;
+    return cc_matProj * (cc_matView * matWorld) * position;
+  }
+}%
+
+CCProgram stage-feedback-fs %{
+  precision highp float;
+  #include <legacy/output>
+
+  in vec2 v_uv;
+
+  uniform StageFlareUniforms {
+    // x: mode (0 = ultra, 1 = secret), y: opacity [0..0.96]
+    vec4 flareParams;
+    // rgb: aura rgb, a: base aura alpha
+    vec4 auraColor;
+    // x: effective opacity [0..1]
+    vec4 auraParams;
+  };
+
+  vec4 fragFlare () {
+    float opacity = clamp(flareParams.y, 0.0, 1.0);
+    if (opacity < 0.002) discard;
+
+    bool isSecret = flareParams.x >= 0.5;
+    vec2 radii = isSecret ? vec2(0.56, 0.48) : vec2(0.48, 0.42);
+    float d = length((v_uv - vec2(0.5, 0.48)) / radii);
+
+    vec4 grad = vec4(0.0);
+    if (isSecret) {
+      // styles.css:421
+      // rgba(255,224,128,0.34) 0% -> rgba(255,92,214,0.18) 42% -> rgba(92,230,255,0.10) 66% -> transparent 84%
+      vec4 c0 = vec4(1.0, 224.0 / 255.0, 128.0 / 255.0, 0.34);
+      vec4 c1 = vec4(1.0, 92.0 / 255.0, 214.0 / 255.0, 0.18);
+      vec4 c2 = vec4(92.0 / 255.0, 230.0 / 255.0, 1.0, 0.10);
+      vec4 c3 = vec4(92.0 / 255.0, 230.0 / 255.0, 1.0, 0.0);
+      if (d <= 0.42) {
+        grad = mix(c0, c1, smoothstep(0.0, 0.42, d));
+      } else if (d <= 0.66) {
+        grad = mix(c1, c2, smoothstep(0.42, 0.66, d));
+      } else {
+        grad = mix(c2, c3, smoothstep(0.66, 0.84, d));
+      }
+    } else {
+      // styles.css:412
+      // rgba(255,212,84,0.24) 0% -> rgba(50,173,98,0.08) 52% -> transparent 78%
+      vec4 c0 = vec4(1.0, 212.0 / 255.0, 84.0 / 255.0, 0.24);
+      vec4 c1 = vec4(50.0 / 255.0, 173.0 / 255.0, 98.0 / 255.0, 0.08);
+      vec4 c2 = vec4(50.0 / 255.0, 173.0 / 255.0, 98.0 / 255.0, 0.0);
+      if (d <= 0.52) {
+        grad = mix(c0, c1, smoothstep(0.0, 0.52, d));
+      } else {
+        grad = mix(c1, c2, smoothstep(0.52, 0.78, d));
+      }
+    }
+
+    float effectiveAlpha = grad.a * opacity;
+    if (effectiveAlpha < 0.001) discard;
+    // Screen blend uses premultiplied RGB: blendSrc = one_minus_dst_color, blendDst = one
+    return CCFragOutput(vec4(grad.rgb * effectiveAlpha, 1.0));
+  }
+
+  vec4 fragAura () {
+    float effOpacity = clamp(auraParams.x, 0.0, 1.0) * clamp(auraColor.a, 0.0, 1.0);
+    if (effOpacity < 0.002) discard;
+
+    // Soft elliptical radial glow matching `radial-gradient(closest-side, color, transparent 74%)` + `blur(22px)`
+    float d = length((v_uv - vec2(0.5, 0.5)) * 2.0);
+    if (d >= 1.0) discard;
+    float radial = smoothstep(0.76, 0.0, d);
+    float blurHalo = exp(-d * d * 3.8);
+    float falloff = clamp(mix(blurHalo, radial, 0.42), 0.0, 1.0);
+    float alpha = effOpacity * falloff;
+    if (alpha < 0.002) discard;
+    return CCFragOutput(vec4(auraColor.rgb, alpha));
+  }
+}%

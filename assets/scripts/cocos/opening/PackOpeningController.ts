@@ -24,6 +24,7 @@ import {
     geometry,
     resources,
     utils,
+    view,
 } from 'cc';
 import { type CardFoilVariant, type CardRarity } from '../../core/card/CardData';
 import { DEFAULT_CARD_DIMENSIONS } from '../../core/card/CardGeometry';
@@ -50,10 +51,20 @@ import { ORIG_PACK_HEIGHT_PX, TearSequenceController } from '../../core/pack/Tea
 import { CardPrintBuilder } from '../card/CardPrintBuilder';
 import { PackView } from '../pack/PackView';
 import { OpeningParticleController } from '../../core/effects/OpeningParticleController';
+import {
+    type PackAuraFrame,
+    PackFeedbackController,
+    type ShakePeekResult,
+    type ShakePeekSource,
+} from '../../core/effects/PackFeedbackController';
 import { type PackStagePose, STAGE_PERSP_FOCAL } from '../../core/effects/ParticleProjection';
+import { PullBannerController, type PullBannerFrame } from '../../core/effects/PullBannerController';
 import { RibbonJetController } from '../../core/effects/RibbonJetController';
+import { StageImpactController, type StageImpactFrame } from '../../core/effects/StageImpactController';
 import { OpeningParticleView } from '../effects/OpeningParticleView';
+import { StageFeedbackView } from '../effects/StageFeedbackView';
 import { CardSpreadView, type ProjectedCardScreenRect, type SpreadResourceSummary } from './CardSpreadView';
+import { PullBannerView, type PullBannerScreenRect } from './PullBannerView';
 import { RibbonJetView, type RibbonLayerDebugMode } from '../effects/RibbonJetView';
 
 const { ccclass } = _decorator;
@@ -192,6 +203,9 @@ interface OpeningDebugHook {
             tearSparkCount: number;
             packBurstSparkCount: number;
             revealSparkCount: number;
+            peekSparkCount: number;
+            luckSparkCount: number;
+            luckRingCount: number;
             poolCapacity: { confetti: number; sparks: number; rings: number };
             poolOverflowCount: number;
             droppedParticleCount: number;
@@ -202,6 +216,25 @@ interface OpeningDebugHook {
             simulationCpuMs: number;
             geometryCpuMs: number;
             uploadCpuMs: number;
+        };
+        feedback: {
+            enabled: boolean;
+            luckArmed: boolean;
+            luckLabel: string;
+            selectedBaseDeckId: TestDeckId;
+            effectiveSealedDeckId: TestDeckId;
+            peekCount: number;
+            awakenCount: number;
+            lastPeekLabel: string;
+            lastHintText: string;
+            cooldownRemainingSec: number;
+            pointerShakeEnergy: number;
+            packAura: PackAuraFrame;
+            stageImpact: StageImpactFrame;
+            pullBanner: PullBannerFrame & { rect: PullBannerScreenRect | null };
+            viewDrawCalls: number;
+            auraVisible: boolean;
+            flareVisible: boolean;
         };
         eventLog: OpeningEventLogItem[];
     };
@@ -219,6 +252,11 @@ interface OpeningDebugHook {
     setParticlesEnabled: (enabled: boolean) => void;
     setParticleLayers: (layers: { rings?: boolean; sparks?: boolean; confetti?: boolean }) => void;
     setParticleOriginsVisible: (visible: boolean) => void;
+    setFeedbackEnabled: (enabled: boolean) => void;
+    shakePackPeek: () => boolean;
+    toggleLuckArmed: () => boolean;
+    triggerDebugImpact: (rarity: 'ultra' | 'secret') => boolean;
+    showDebugGodBanner: () => void;
     emitTestBurst: () => void;
     previewRevealParticles: (rarity: CardRarity, foilVariant?: CardFoilVariant) => boolean;
     finishTear: () => boolean;
@@ -264,6 +302,8 @@ export class PackOpeningController extends Component {
     private spreadView: CardSpreadView | null = null;
     private ribbonView: RibbonJetView | null = null;
     private particleView: OpeningParticleView | null = null;
+    private stageFeedbackView: StageFeedbackView | null = null;
+    private pullBannerView: PullBannerView | null = null;
 
     private readonly packMotion = new PackMotionController();
     private tearContour: TearContour97 = generateTearLine();
@@ -275,6 +315,9 @@ export class PackOpeningController extends Component {
     private readonly spreadInteraction = new CardSpreadInteractionController();
     private readonly ribbonJet = new RibbonJetController();
     private readonly particles = new OpeningParticleController();
+    private readonly stageImpact = new StageImpactController();
+    private readonly pullBanner = new PullBannerController();
+    private readonly packFeedback = new PackFeedbackController();
 
     private ribbonEnabled = true;
     private ribbonPointerMode: 'auto' | 'fine' | 'coarse' = 'auto';
@@ -282,6 +325,7 @@ export class PackOpeningController extends Component {
     private ribbonDebugGfx: Graphics | null = null;
 
     private particlesEnabled = true;
+    private feedbackEnabled = true;
     private particleOriginsVisible = false;
     private particlePreviewIdx = 0;
     private particleDebugGfx: Graphics | null = null;
@@ -311,8 +355,11 @@ export class PackOpeningController extends Component {
     private lastPackEulerDeg: [number, number, number] = [0, 0, 0];
     private lastPackFallOffsetY = 0;
     private lastPackVisible = true;
+    private lastAppliedShakeXCss = 0;
+    private lastAppliedShakeYCss = 0;
     private lastViewportW = 0;
     private lastViewportH = 0;
+    private lastUiH = 0;
 
     private readonly eventLog: OpeningEventLogItem[] = [];
 
@@ -335,6 +382,42 @@ export class PackOpeningController extends Component {
     private readonly tmpShadowColor = new Color(255, 255, 255, 255);
     private readonly tmpOriginWorld = new Vec3();
     private readonly tmpOriginScreen = new Vec3();
+    private readonly baseCameraPos = new Vec3(0, -0.06, 4.9);
+    private readonly tmpImpactFrame: StageImpactFrame = {
+        shakeKind: 'none',
+        flareKind: 'none',
+        shakeActive: false,
+        flareActive: false,
+        shakeXCss: 0,
+        shakeYCss: 0,
+        flareOpacity: 0,
+        shakeElapsedSec: 0,
+        shakeDurationSec: 0,
+        flareElapsedSec: 0,
+        flareDurationSec: 0,
+        impactTriggerCount: 0,
+    };
+    private readonly tmpBannerFrame: PullBannerFrame = {
+        visible: false,
+        kicker: '',
+        title: '',
+        opacity: 0,
+        scale: 1,
+        offsetYCss: 0,
+        elapsedSec: 0,
+        durationSec: 2.9,
+        remainingSec: 0,
+        showCount: 0,
+    };
+    private readonly tmpAuraFrame: PackAuraFrame = {
+        visible: false,
+        active: false,
+        godMode: false,
+        opacity: 0,
+        scale: 0.86,
+        colorCss: 'rgba(255, 196, 56, 0.58)',
+        rgba: [1, 0.77, 0.22, 0.58],
+    };
 
     private readonly tmpViewport: CardViewportMetrics = {
         viewportWidthCss: 1280,
@@ -363,10 +446,16 @@ export class PackOpeningController extends Component {
     private titleLabel: Label | null = null;
     private stageSubLabel: Label | null = null;
     private hintLabel: Label | null = null;
-    private spreadDockNode: Node | null = null;
+    private bottomHudNode: Node | null = null;
+    private bottomHudWidget: Widget | null = null;
+    private bottomActionsNode: Node | null = null;
+    private shakePeekBtnNode: Node | null = null;
     private flipAllBtnNode: Node | null = null;
     private flipAllBtnLabel: Label | null = null;
     private playAgainBtnNode: Node | null = null;
+    private luckBtnNode: Node | null = null;
+    private luckBtnBg: Graphics | null = null;
+    private luckBtnLabel: Label | null = null;
     private debugToggleLabel: Label | null = null;
     private debugDockNode: Node | null = null;
     private debugInfoLabel: Label | null = null;
@@ -382,6 +471,7 @@ export class PackOpeningController extends Component {
     private particleLayerBtnLabel: Label | null = null;
     private particlePreviewBtnLabel: Label | null = null;
     private particleOriginsBtnLabel: Label | null = null;
+    private feedbackBtnLabel: Label | null = null;
     private readonly deckButtons: Map<TestDeckId, Graphics> = new Map();
     private readonly interactiveUiTargets: UiTargetRef[] = [];
 
@@ -403,6 +493,9 @@ export class PackOpeningController extends Component {
             this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         }
         this.spread.setReducedMotion(this.reducedMotion);
+        this.stageImpact.setReducedMotion(this.reducedMotion);
+        this.pullBanner.setReducedMotion(this.reducedMotion);
+        this.particles.setReducedMotion(this.reducedMotion);
 
         this.tearSequence.setOnTearComplete(() => {
             this.pendingOpenBurst = true;
@@ -411,6 +504,7 @@ export class PackOpeningController extends Component {
         this.spread.setEvents({
             onPackOpened: (snap) => {
                 this.pushEvent('onPackOpened', snap.openingGeneration);
+                this.packFeedback.consumeLuckOnBurst();
                 this.particles.bindGeneration(snap.openingGeneration);
                 const m = this.computeMetrics(this.tmpViewport, this.tmpProj);
                 const [mx, my] = this.projectPackLocalToCanvasCss(50, 16, 20, m);
@@ -425,6 +519,15 @@ export class PackOpeningController extends Component {
                     mx,
                     my,
                 );
+                if (this.feedbackEnabled) {
+                    if (snap.deck.isGodPack) {
+                        this.pullBanner.showGodPackBanner();
+                        this.pushEvent('pullBannerShown', snap.openingGeneration);
+                    }
+                    if (this.stageImpact.trigger(snap.deck.isGodPack ? 'secret' : 'ultra', this.reducedMotion)) {
+                        this.pushEvent('stageImpact', snap.openingGeneration);
+                    }
+                }
             },
             onCardEjected: (ctx) => this.pushCardEvent('onCardEjected', ctx),
             onOrbitStarted: (gen) => this.pushEvent('onOrbitStarted', gen),
@@ -448,6 +551,14 @@ export class PackOpeningController extends Component {
                     this.getEffectiveCoarsePointer(),
                     this.reducedMotion,
                 );
+                if (this.feedbackEnabled && (ctx.cardDefinition.rarity === 'ultra' || ctx.cardDefinition.rarity === 'secret')) {
+                    if (this.stageImpact.trigger(ctx.cardDefinition.rarity, this.reducedMotion)) {
+                        this.pushEvent('stageImpact', ctx.openingGeneration);
+                    }
+                    if (this.pullBanner.showCardPullBanner(ctx.cardDefinition, ctx.foilVariant)) {
+                        this.pushEvent('pullBannerShown', ctx.openingGeneration);
+                    }
+                }
                 this.refreshUi();
             },
             onRevealAnimationSettled: (ctx) => {
@@ -468,7 +579,8 @@ export class PackOpeningController extends Component {
         const camNode = scene?.getChildByName('MainCamera') ?? scene?.getChildByName('Main Camera') ?? null;
         this.mainCamera = camNode?.getComponent(Camera) ?? null;
         if (this.mainCamera) {
-            this.mainCamera.node.setPosition(0, -0.06, 4.9);
+            this.baseCameraPos.set(0, -0.06, 4.9);
+            this.mainCamera.node.setPosition(this.baseCameraPos);
             this.mainCamera.node.setRotationFromEuler(0, 0, 0);
             this.mainCamera.fov = 45;
             this.mainCamera.near = 0.2;
@@ -504,6 +616,10 @@ export class PackOpeningController extends Component {
         this.ribbonView = null;
         this.particleView?.destroy();
         this.particleView = null;
+        this.stageFeedbackView?.destroy();
+        this.stageFeedbackView = null;
+        this.pullBannerView?.destroy();
+        this.pullBannerView = null;
         this.particles.resetAll();
 
         this.shadowMesh?.destroy();
@@ -533,9 +649,15 @@ export class PackOpeningController extends Component {
         const t0 = performance.now();
 
         const m = this.computeMetrics(this.tmpViewport, this.tmpProj);
-        if (Math.abs(m.rectWidth - this.lastViewportW) > 0.5 || Math.abs(m.rectHeight - this.lastViewportH) > 0.5) {
+        const liveUiH = view.getVisibleSize().height || this.node.getComponent(UITransform)?.height || 720;
+        if (
+            Math.abs(m.rectWidth - this.lastViewportW) > 0.5 ||
+            Math.abs(m.rectHeight - this.lastViewportH) > 0.5 ||
+            Math.abs(liveUiH - this.lastUiH) > 0.5
+        ) {
             this.lastViewportW = m.rectWidth;
             this.lastViewportH = m.rectHeight;
+            this.lastUiH = liveUiH;
             this.spread.updateViewportLayout(m.rectWidth, m.rectHeight, m.baseCardWidthCss);
             this.ribbonJet.fitBounds(m.rectWidth, m.rectHeight, m.packWidthCss, m.packHeightCss, this.reducedMotion);
             this.rescaleUiForViewport();
@@ -735,15 +857,59 @@ export class PackOpeningController extends Component {
             viewportWidthCss: m.rectWidth,
             viewportHeightCss: m.rectHeight,
         });
+
+        // Advance Stage Shake, Radial Screen Flare, Pack/God Aura & Pull Banner (`PRISM-S2.4.3`)
+        const impactFrame = this.stageImpact.step(effectiveDt, this.tmpImpactFrame);
+        const auraFrame = this.packFeedback.step(
+            effectiveDt,
+            this.spread.stageState,
+            this.spread.getDeck().isGodPack,
+            this.reducedMotion,
+            this.tmpAuraFrame,
+        );
+        const bannerFrame = this.pullBanner.step(effectiveDt, this.tmpBannerFrame);
+
+        const shakeX = this.feedbackEnabled ? impactFrame.shakeXCss : 0;
+        const shakeY = this.feedbackEnabled ? impactFrame.shakeYCss : 0;
+
+        // Capture base origin BEFORE applying camera shake offset so confetti keeps single-shift alignment
+        const baseOriginOffsetX = this.tmpProj.stageOriginClientX - m.rectLeft - m.rectWidth * 0.5 - this.lastAppliedShakeXCss;
+        const baseOriginOffsetY = this.tmpProj.stageOriginClientY - m.rectTop - m.rectHeight * 0.5 - this.lastAppliedShakeYCss;
+
+        if (this.mainCamera) {
+            this.tmpPos.set(
+                this.baseCameraPos.x - shakeX * m.pxToWorld,
+                this.baseCameraPos.y + shakeY * m.pxToWorld,
+                this.baseCameraPos.z,
+            );
+            this.mainCamera.node.setPosition(this.tmpPos);
+        }
+        this.particleView?.setCameraShakeOffset(shakeX, shakeY);
+        this.lastAppliedShakeXCss = shakeX;
+        this.lastAppliedShakeYCss = shakeY;
+
         if (this.particleView && this.particlesEnabled) {
             this.particleView.applyFrame(this.particles, {
                 viewportWidthCss: m.rectWidth,
                 viewportHeightCss: m.rectHeight,
-                originOffsetX: this.tmpProj.stageOriginClientX - m.rectLeft - m.rectWidth * 0.5,
-                originOffsetY: this.tmpProj.stageOriginClientY - m.rectTop - m.rectHeight * 0.5,
+                originOffsetX: baseOriginOffsetX,
+                originOffsetY: baseOriginOffsetY,
             });
         } else {
             this.particleView?.hideAllMeshes();
+        }
+        if (this.stageFeedbackView) {
+            this.stageFeedbackView.applyFrame(
+                impactFrame,
+                auraFrame,
+                dims.width,
+                dims.height,
+                m.rectWidth,
+                m.rectHeight,
+            );
+        }
+        if (this.pullBannerView) {
+            this.pullBannerView.applyFrame(bannerFrame, m.rectWidth, m.rectHeight, liveUiH);
         }
         if (this.particleOriginsVisible) {
             this.renderParticleDebugOverlay(m);
@@ -785,6 +951,7 @@ export class PackOpeningController extends Component {
         let cardAuraEff: EffectAsset | null = null;
         let ribbonEff: EffectAsset | null = null;
         let particleEff: EffectAsset | null = null;
+        let stageFeedbackEff: EffectAsset | null = null;
 
         const charPathsSet = new Set<string>();
         const deckKeys = Object.keys(FIXED_TEST_DECKS) as TestDeckId[];
@@ -796,7 +963,7 @@ export class PackOpeningController extends Component {
         const uniqueCharPaths = Array.from(charPathsSet);
         const charTexMap = new Map<string, Texture2D>();
 
-        const totalNeeded = 11 + uniqueCharPaths.length;
+        const totalNeeded = 12 + uniqueCharPaths.length;
         let done = 0;
 
         const tryAssemble = () => {
@@ -822,6 +989,12 @@ export class PackOpeningController extends Component {
                 const siblingParent = this.node.scene ?? this.node;
                 this.particleView = new OpeningParticleView(siblingParent, particleEff);
                 this.particleView.setEnabled(this.particlesEnabled);
+            }
+            if (stageFeedbackEff && this.particleView) {
+                const siblingParent = this.node.scene ?? this.node;
+                const stageNode = siblingParent.getChildByName('Stage') ?? siblingParent;
+                this.stageFeedbackView = new StageFeedbackView(stageNode, this.particleView.rootNode, stageFeedbackEff);
+                this.stageFeedbackView.setEnabled(this.feedbackEnabled);
             }
 
             const fallbackTex = charTexMap.values().next().value ?? mascotTex;
@@ -920,6 +1093,11 @@ export class PackOpeningController extends Component {
             else console.error(e);
             markDone();
         });
+        resources.load('effects/stage-feedback', EffectAsset, (e, a) => {
+            if (!e) stageFeedbackEff = a;
+            else console.error(e);
+            markDone();
+        });
 
         for (const p of uniqueCharPaths) {
             resources.load(p, Texture2D, (err, asset) => {
@@ -963,8 +1141,8 @@ export class PackOpeningController extends Component {
         const camH = this.mainCamera.camera?.height || m.rectHeight;
         this.mainCamera.worldToScreen(this.tmpOriginWorld, this.tmpOriginScreen);
         return [
-            (this.tmpOriginScreen.x / camW) * m.rectWidth,
-            (1 - this.tmpOriginScreen.y / camH) * m.rectHeight,
+            (this.tmpOriginScreen.x / camW) * m.rectWidth - this.lastAppliedShakeXCss,
+            (1 - this.tmpOriginScreen.y / camH) * m.rectHeight - this.lastAppliedShakeYCss,
         ];
     }
 
@@ -991,8 +1169,8 @@ export class PackOpeningController extends Component {
         const camH = this.mainCamera.camera?.height || m.rectHeight;
         this.mainCamera.worldToScreen(this.tmpOriginWorld, this.tmpOriginScreen);
         return {
-            sx: (this.tmpOriginScreen.x / camW) * m.rectWidth,
-            sy: (1 - this.tmpOriginScreen.y / camH) * m.rectHeight,
+            sx: (this.tmpOriginScreen.x / camW) * m.rectWidth - this.lastAppliedShakeXCss,
+            sy: (1 - this.tmpOriginScreen.y / camH) * m.rectHeight - this.lastAppliedShakeYCss,
             baseRadius,
         };
     }
@@ -1333,6 +1511,18 @@ export class PackOpeningController extends Component {
                     this.tearDirty = true;
                     this.refreshUi();
                 }
+            } else if (this.feedbackEnabled) {
+                const peekRes = this.packFeedback.samplePointerMove(
+                    e.clientX,
+                    stage,
+                    this.tearSequence.p.to,
+                    this.tearInteraction.isDragging(),
+                    this.spread.getDeck(),
+                    this.reducedMotion,
+                );
+                if (peekRes && peekRes.triggered) {
+                    this.applyShakePeekResult(peekRes);
+                }
             }
             return;
         }
@@ -1428,12 +1618,14 @@ export class PackOpeningController extends Component {
             this.tearDirty = true;
         }
         this.spreadInteraction.onWindowBlur(this.spread);
+        this.packFeedback.clearPointerTracking();
         this.pointer.inside = false;
     };
 
     private readonly onDocumentLeave = (e: PointerEvent): void => {
         if (e.target === document.documentElement) {
             this.pointer.inside = false;
+            this.packFeedback.clearPointerTracking();
             this.spreadInteraction.onPointerLeave(e.pointerId, this.spread);
         }
     };
@@ -1490,13 +1682,121 @@ export class PackOpeningController extends Component {
         return fired;
     }
 
+    private triggerShakePackPeek(source: ShakePeekSource = 'button'): boolean {
+        if (!this.feedbackEnabled || !this.packView) return false;
+        const res = this.packFeedback.triggerShakePeek(
+            this.spread.stageState,
+            this.tearSequence.p.to,
+            this.spread.getDeck(),
+            source,
+            this.reducedMotion,
+        );
+        if (!res.triggered) return false;
+        this.applyShakePeekResult(res);
+        return true;
+    }
+
+    private applyShakePeekResult(res: ShakePeekResult): void {
+        if (res.interruptedEnter) {
+            this.packMotion.interruptIntroForPeek();
+            this.spread.setStageIdle();
+        }
+        const m = this.computeMetrics(this.tmpViewport, this.tmpProj);
+        this.packMotion.applyPeekImpulse(
+            res.rzVelDeg,
+            res.xVelCssPx,
+            res.yUpVelCssPx,
+            res.squeezeVelImpulse,
+            m.pxToWorld,
+            this.reducedMotion,
+        );
+
+        if (!this.reducedMotion && res.sparkPoints.length > 0) {
+            const screenPts: Array<{ x: number; y: number }> = [];
+            for (let i = 0; i < res.sparkPoints.length; i++) {
+                const pt = res.sparkPoints[i];
+                const [sx, sy] = this.projectPackLocalToCanvasCss(pt.lx, pt.ly, pt.lz, m);
+                screenPts.push({ x: sx, y: sy });
+            }
+            this.particles.emitShakePeekSparks(
+                this.spread.openingGeneration,
+                res.topRarity,
+                res.isGodPack,
+                screenPts,
+                this.reducedMotion,
+            );
+        }
+
+        this.pushEvent(`packPeek:${res.topRarity}`, this.spread.openingGeneration);
+        this.refreshUi();
+    }
+
+    private handleToggleLuckArmed(): boolean {
+        const decision = this.packFeedback.toggleLuckArmed(this.spread.stageState, this.tearSequence.p.to);
+        this.pushEvent(decision.luckArmed ? 'luckArmed' : 'luckUnarmed', this.spread.openingGeneration);
+
+        if ((decision.action === 'awaken-sealed' || decision.action === 'restore-sealed') && this.packView && this.spreadView) {
+            const nextDeck = getFixedTestDeck(decision.nextDeckId);
+            this.activeDeckId = nextDeck.id;
+            const m = this.computeMetrics(this.tmpViewport, this.tmpProj);
+            this.spread.swapSealedDeck(nextDeck, this.tmpViewport);
+            this.spreadView.applyDeck(nextDeck);
+            this.applyPackThemeForDeck(nextDeck.isGodPack, nextDeck.themeId);
+            this.particles.prepareForNewPack(
+                this.spread.openingGeneration,
+                nextDeck.isGodPack,
+                this.getEffectiveCoarsePointer(),
+                this.reducedMotion,
+                false,
+            );
+
+            if (decision.shouldAwakenAnimation && this.feedbackEnabled) {
+                this.packMotion.triggerLuckAwakening(m.pxToWorld, this.reducedMotion);
+                if (!this.reducedMotion) {
+                    const [sx, sy] = this.projectPackLocalToCanvasCss(50, 50, 18, m);
+                    this.particles.emitLuckAwakenBurst(
+                        this.spread.openingGeneration,
+                        sx,
+                        sy,
+                        m.packWidthCss,
+                        this.getEffectiveCoarsePointer(),
+                        this.reducedMotion,
+                    );
+                }
+                this.pushEvent('luckAwakened', this.spread.openingGeneration);
+                if (decision.shouldShakePeek) {
+                    this.triggerShakePackPeek('awaken');
+                }
+            }
+        }
+
+        this.refreshUi();
+        return decision.luckArmed;
+    }
+
     private resetForPlayAgain(nextDeckId?: TestDeckId): void {
         if (!this.packView || !this.spreadView) return;
 
         if (nextDeckId) {
+            this.packFeedback.setSelectedBaseDeckId(nextDeckId);
+            if (this.packFeedback.isLuckArmed()) {
+                this.packFeedback.consumeLuckOnBurst();
+            }
             this.activeDeckId = nextDeckId;
+        } else {
+            this.activeDeckId = this.packFeedback.getDeckIdForFreshPack();
         }
         const deck = getFixedTestDeck(this.activeDeckId);
+
+        this.stageImpact.reset();
+        this.pullBanner.hide();
+        this.packFeedback.resetForNewPack(false);
+        this.lastAppliedShakeXCss = 0;
+        this.lastAppliedShakeYCss = 0;
+        if (this.mainCamera) {
+            this.mainCamera.node.setPosition(this.baseCameraPos);
+        }
+        this.particleView?.setCameraShakeOffset(0, 0);
 
         this.activePackPointerId = null;
         this.pendingJustBurst = false;
@@ -1751,37 +2051,54 @@ export class PackOpeningController extends Component {
         });
         this.debugToggleLabel = dbgBtn.label;
 
-        // Bottom Formal Action Dock (`一键翻开 (N)` & `再开一包` + Hint)
+        // Floating Pull Banner (`top: 74px`, unaffected by stage shake)
+        this.pullBannerView = new PullBannerView(controls);
+
+        // Bottom Formal Action Dock (`摇包验包`, `一键翻开 (N)`, `再开一包`, `欧皇待命/欧皇已装填` + Hint)
         const bottomHud = new Node('BottomFormalHud');
+        this.bottomHudNode = bottomHud;
         bottomHud.layer = Layers.Enum.UI_2D;
         bottomHud.parent = controls;
-        bottomHud.addComponent(UITransform).setContentSize(520, 80);
+        bottomHud.addComponent(UITransform).setContentSize(520, 86);
         const bottomW = bottomHud.addComponent(Widget);
+        this.bottomHudWidget = bottomW;
         bottomW.isAlignBottom = true;
         bottomW.isAlignHorizontalCenter = true;
         bottomW.bottom = 12;
 
-        this.hintLabel = this.makeText(bottomHud, 'HintLabel', '按住卡包拖动撕开 · 点击直接拆封', 0, 24, 14, 'center');
+        this.hintLabel = this.makeText(bottomHud, 'HintLabel', '按住卡包拖动撕开 · 点击直接拆封', 0, 28, 14, 'center');
 
-        const spreadDock = new Node('SpreadActionDock');
-        this.spreadDockNode = spreadDock;
-        spreadDock.layer = Layers.Enum.UI_2D;
-        spreadDock.parent = bottomHud;
-        spreadDock.addComponent(UITransform).setContentSize(340, 42);
-        spreadDock.setPosition(0, -12, 0);
+        const actionDock = new Node('BottomActionDock');
+        this.bottomActionsNode = actionDock;
+        actionDock.layer = Layers.Enum.UI_2D;
+        actionDock.parent = bottomHud;
+        actionDock.addComponent(UITransform).setContentSize(480, 42);
+        actionDock.setPosition(0, -12, 0);
 
-        const flipAllBtn = this.makeButton(spreadDock, 'FlipAllBtn', -78, 0, 148, 36, '一键翻开 (5)', () => {
+        const shakePeekBtn = this.makeButton(actionDock, 'ShakePeekBtn', -84, 0, 132, 36, '摇包验包', () => {
+            this.triggerShakePackPeek('button');
+        });
+        this.shakePeekBtnNode = shakePeekBtn.node;
+
+        const flipAllBtn = this.makeButton(actionDock, 'FlipAllBtn', -154, 0, 140, 36, '一键翻开 (5)', () => {
             this.spread.triggerFlipAll();
             this.refreshUi();
         });
         this.flipAllBtnNode = flipAllBtn.node;
         this.flipAllBtnLabel = flipAllBtn.label;
-        this.paintButtonBg(flipAllBtn.bg, 148, 36, true);
+        this.paintButtonBg(flipAllBtn.bg, 140, 36, true);
 
-        const playAgainBtn = this.makeButton(spreadDock, 'PlayAgainBtn', 84, 0, 132, 36, '再开一包', () => {
+        const playAgainBtn = this.makeButton(actionDock, 'PlayAgainBtn', 0, 0, 128, 36, '再开一包', () => {
             this.resetForPlayAgain();
         });
         this.playAgainBtnNode = playAgainBtn.node;
+
+        const luckBtn = this.makeButton(actionDock, 'LuckSwitchBtn', 84, 0, 144, 36, '欧皇待命', () => {
+            this.handleToggleLuckArmed();
+        });
+        this.luckBtnNode = luckBtn.node;
+        this.luckBtnBg = luckBtn.bg;
+        this.luckBtnLabel = luckBtn.label;
 
         // Ribbon Anchor/Bounds overlay (`JET-15`, hidden by default)
         const ribbonDbgNode = new Node('RibbonDebugOverlay');
@@ -1804,14 +2121,14 @@ export class PackOpeningController extends Component {
         this.debugDockNode = debugDock;
         debugDock.layer = Layers.Enum.UI_2D;
         debugDock.parent = controls;
-        debugDock.addComponent(UITransform).setContentSize(720, 226);
+        debugDock.addComponent(UITransform).setContentSize(720, 264);
         const dbgW = debugDock.addComponent(Widget);
         dbgW.isAlignBottom = true;
         dbgW.isAlignHorizontalCenter = true;
-        dbgW.bottom = 78;
+        dbgW.bottom = 86;
 
         // Row 1: 3 Fixed Test Decks
-        const r1Y = 84;
+        const r1Y = 102;
         const deckConfigs: Array<{ id: TestDeckId; label: string; x: number }> = [
             { id: 'mixed', label: 'Deck: Mixed', x: -210 },
             { id: 'foil-variant', label: 'Deck: Foil', x: -70 },
@@ -1831,7 +2148,7 @@ export class PackOpeningController extends Component {
         this.godBtnLabel = godBtn.label;
 
         // Row 2: Flow & Timing Controls
-        const r2Y = 48;
+        const r2Y = 66;
         this.makeButton(debugDock, 'FinishBtn', -235, r2Y, 102, 30, 'Finish Tear', () => {
             this.triggerFinishOpening();
         });
@@ -1858,12 +2175,14 @@ export class PackOpeningController extends Component {
             this.reducedMotion = !this.reducedMotion;
             this.spread.setReducedMotion(this.reducedMotion);
             this.particles.setReducedMotion(this.reducedMotion);
+            this.stageImpact.setReducedMotion(this.reducedMotion);
+            this.pullBanner.setReducedMotion(this.reducedMotion);
             this.refreshUi();
         });
         this.reducedBtnLabel = redBtn.label;
 
         // Row 3: Ribbon Debug Controls (`JET-15`)
-        const r3Y = 12;
+        const r3Y = 30;
         const ribbonBtn = this.makeButton(debugDock, 'RibbonToggleBtn', -215, r3Y, 124, 30, 'Ribbon: ON', () => {
             this.ribbonEnabled = !this.ribbonEnabled;
             this.ribbonView?.setEnabled(this.ribbonEnabled);
@@ -1893,7 +2212,7 @@ export class PackOpeningController extends Component {
         this.ribbonBoundsBtnLabel = boundsBtn.label;
 
         // Row 4: Particle Debug Controls (`FX-18`)
-        const r4Y = -24;
+        const r4Y = -6;
         const fxBtn = this.makeButton(debugDock, 'ParticlesToggleBtn', -235, r4Y, 102, 30, 'FX: ON', () => {
             this.particlesEnabled = !this.particlesEnabled;
             this.particleView?.setEnabled(this.particlesEnabled);
@@ -1960,8 +2279,48 @@ export class PackOpeningController extends Component {
         });
         this.particleOriginsBtnLabel = origBtn.label;
 
-        // Row 5: Live Orbit / Ribbon / Particles / Frame Telemetry
-        this.debugInfoLabel = this.makeText(debugDock, 'DebugInfo', 'Stage: -- | Gen: 0', 0, -68, 13, 'center');
+        // Row 5: S2.4.3 Feedback Debug Controls (`FEEDBACK-15`)
+        const r5Y = -42;
+        const fbToggleBtn = this.makeButton(debugDock, 'FeedbackToggleBtn', -235, r5Y, 118, 30, 'Feedback: ON', () => {
+            this.feedbackEnabled = !this.feedbackEnabled;
+            this.stageFeedbackView?.setEnabled(this.feedbackEnabled);
+            if (!this.feedbackEnabled) {
+                this.stageImpact.reset();
+                this.pullBanner.hide();
+            }
+            this.refreshUi();
+        });
+        this.feedbackBtnLabel = fbToggleBtn.label;
+
+        this.makeButton(debugDock, 'ImpactUltraBtn', -112, r5Y, 112, 30, 'Impact: Ultra', () => {
+            if (this.feedbackEnabled) {
+                this.stageImpact.trigger('ultra', this.reducedMotion);
+                this.pullBanner.show('ULTRA RARE HIT', '超稀有金卡 · Helios (逆闪异画)');
+            }
+            this.refreshUi();
+        });
+
+        this.makeButton(debugDock, 'ImpactSecretBtn', 8, r5Y, 116, 30, 'Impact: Secret', () => {
+            if (this.feedbackEnabled) {
+                this.stageImpact.trigger('secret', this.reducedMotion);
+                this.pullBanner.show('SECRET RARE DISCOVERED', '秘藏幻彩出货 · Astral (棱镜星尘)');
+            }
+            this.refreshUi();
+        });
+
+        this.makeButton(debugDock, 'TestGodBannerBtn', 128, r5Y, 112, 30, 'God Banner', () => {
+            if (this.feedbackEnabled) {
+                this.pullBanner.showGodPackBanner();
+            }
+            this.refreshUi();
+        });
+
+        this.makeButton(debugDock, 'DebugPeekBtn', 238, r5Y, 96, 30, 'Debug Peek', () => {
+            this.triggerShakePackPeek('debug');
+        });
+
+        // Row 6: Live Orbit / Ribbon / Particles / Feedback Telemetry
+        this.debugInfoLabel = this.makeText(debugDock, 'DebugInfo', 'Stage: -- | Gen: 0', 0, -82, 13, 'center');
 
         this.rescaleUiForViewport();
         this.refreshUi();
@@ -2104,21 +2463,34 @@ export class PackOpeningController extends Component {
     private rescaleUiForViewport(): void {
         const rect = game.canvas?.getBoundingClientRect();
         const vw = rect?.width ?? 1280;
+        const vh = rect?.height ?? 720;
+        const uiH = view.getVisibleSize().height || this.node.getComponent(UITransform)?.height || 720;
+        const cssToUi = uiH / Math.max(1, vh);
         if (this.debugDockNode) {
-            const scale = vw < 760 ? Math.max(0.48, (vw - 16) / 720) : 1;
+            const scale = cssToUi * (vw < 760 ? Math.max(0.48, (vw - 16) / 720) : 1);
             this.debugDockNode.setScale(scale, scale, 1);
         }
-        if (this.spreadDockNode) {
-            const scale = vw < 420 ? Math.max(0.84, (vw - 24) / 340) : 1;
-            this.spreadDockNode.setScale(scale, scale, 1);
+        if (this.bottomHudNode) {
+            const narrowFit = vw < 480 ? Math.max(0.72, (vw - 16) / 460) : 1;
+            const hudScale = cssToUi * narrowFit;
+            this.bottomHudNode.setScale(hudScale, hudScale, 1);
+            if (this.bottomHudWidget) {
+                this.bottomHudWidget.bottom = 12 * cssToUi;
+                this.bottomHudWidget.updateAlignment();
+            }
+        }
+        if (this.bottomActionsNode) {
+            this.bottomActionsNode.setScale(1, 1, 1);
         }
     }
 
     private refreshUi(): void {
         const stage = this.spread.stageState;
         const unrevealed = this.spread.getUnrevealedCount();
+        const isSealed = stage === 'enter' || stage === 'idle';
         const isSpread = stage === 'spread';
         const isGod = this.packView?.getGodPack() ?? false;
+        const luckArmed = this.packFeedback.isLuckArmed();
         const themeIdx = this.packView?.getThemeIndex() ?? 2;
         const theme = PACK_THEMES[themeIdx] ?? PACK_THEMES[2];
 
@@ -2129,8 +2501,15 @@ export class PackOpeningController extends Component {
 
         if (this.hintLabel) {
             this.hintLabel.node.active = !this.debugPanelVisible;
-            if (stage === 'enter' || stage === 'idle') {
-                this.hintLabel.string = this.tearSequence.p.to > 0 ? '继续拖动或点击封口拆封' : '按住卡包拖动撕开 · 点击直接拆封';
+            if (isSealed) {
+                const peekHint = this.packFeedback.getLastHintText();
+                if (this.tearSequence.p.to > 0) {
+                    this.hintLabel.string = '继续拖动或点击封口拆封';
+                } else if (peekHint) {
+                    this.hintLabel.string = peekHint;
+                } else {
+                    this.hintLabel.string = '按住封口横向拖动撕开 · 可先摇包透视稀有度';
+                }
             } else if (stage === 'open') {
                 this.hintLabel.string = '';
             } else {
@@ -2142,16 +2521,29 @@ export class PackOpeningController extends Component {
             }
         }
 
-        if (this.spreadDockNode) {
-            this.spreadDockNode.active = isSpread;
+        if (this.shakePeekBtnNode) {
+            this.shakePeekBtnNode.active = isSealed && this.tearSequence.p.to <= 0.05;
+            this.shakePeekBtnNode.setPosition(-84, 0, 0);
         }
         if (this.flipAllBtnNode && this.flipAllBtnLabel) {
             this.flipAllBtnNode.active = isSpread && unrevealed > 0;
             this.flipAllBtnLabel.string = `一键翻开 (${unrevealed})`;
+            this.flipAllBtnNode.setPosition(-154, 0, 0);
         }
         if (this.playAgainBtnNode) {
             this.playAgainBtnNode.active = isSpread;
-            this.playAgainBtnNode.setPosition(unrevealed > 0 ? 84 : 0, 0, 0);
+            this.playAgainBtnNode.setPosition(unrevealed > 0 ? 0 : -84, 0, 0);
+        }
+        if (this.luckBtnNode && this.luckBtnBg && this.luckBtnLabel) {
+            this.luckBtnNode.active = true;
+            this.luckBtnLabel.string = this.packFeedback.getLuckLabel();
+            this.paintButtonBg(this.luckBtnBg, 144, 36, false, luckArmed);
+            const luckX = isSealed
+                ? (this.tearSequence.p.to <= 0.05 ? 84 : 0)
+                : isSpread
+                  ? (unrevealed > 0 ? 154 : 84)
+                  : 0;
+            this.luckBtnNode.setPosition(luckX, 0, 0);
         }
 
         if (this.debugToggleLabel) {
@@ -2206,6 +2598,9 @@ export class PackOpeningController extends Component {
         }
         if (this.particleOriginsBtnLabel) {
             this.particleOriginsBtnLabel.string = this.particleOriginsVisible ? 'Origins: ON' : 'Origins: OFF';
+        }
+        if (this.feedbackBtnLabel) {
+            this.feedbackBtnLabel.string = this.feedbackEnabled ? 'Feedback: ON' : 'Feedback: OFF';
         }
         this.deckButtons.forEach((gfx, id) => {
             this.paintButtonBg(gfx, 130, 30, this.activeDeckId === id);
@@ -2284,10 +2679,15 @@ export class PackOpeningController extends Component {
         return { node, bg, label };
     }
 
-    private paintButtonBg(g: Graphics, w: number, h: number, active: boolean): void {
+    private paintButtonBg(g: Graphics, w: number, h: number, active: boolean, goldHighlight = false): void {
         g.clear();
-        g.fillColor = active ? new Color(36, 132, 78, 235) : new Color(20, 26, 23, 215);
-        g.strokeColor = active ? new Color(116, 236, 168, 255) : new Color(255, 255, 255, 72);
+        if (goldHighlight) {
+            g.fillColor = new Color(92, 68, 18, 240);
+            g.strokeColor = new Color(255, 206, 84, 255);
+        } else {
+            g.fillColor = active ? new Color(36, 132, 78, 235) : new Color(20, 26, 23, 215);
+            g.strokeColor = active ? new Color(116, 236, 168, 255) : new Color(255, 255, 255, 72);
+        }
         g.lineWidth = 1.5;
         g.roundRect(-w * 0.5, -h * 0.5, w, h, 8);
         g.fill();
@@ -2456,6 +2856,9 @@ export class PackOpeningController extends Component {
                             tearSparkCount: simTel.tearSparkCount,
                             packBurstSparkCount: simTel.packBurstSparkCount,
                             revealSparkCount: simTel.revealSparkCount,
+                            peekSparkCount: simTel.peekSparkCount,
+                            luckSparkCount: simTel.luckSparkCount,
+                            luckRingCount: simTel.luckRingCount,
                             poolCapacity: simTel.poolCapacity,
                             poolOverflowCount: simTel.poolOverflowCount,
                             droppedParticleCount: simTel.droppedParticleCount,
@@ -2466,6 +2869,35 @@ export class PackOpeningController extends Component {
                             simulationCpuMs: simTel.simulationCpuMs,
                             geometryCpuMs: vTel?.geometryCpuMs ?? 0,
                             uploadCpuMs: vTel?.uploadCpuMs ?? 0,
+                        };
+                    })(),
+                    feedback: (() => {
+                        const isGod = this.packView?.getGodPack() ?? false;
+                        const imp = this.stageImpact.getFrame();
+                        const ban = this.pullBanner.getFrame();
+                        const aur = this.packFeedback.getAuraFrame(this.spread.stageState, isGod, this.reducedMotion);
+                        const fbTel = this.stageFeedbackView?.getTelemetry();
+                        return {
+                            enabled: this.feedbackEnabled,
+                            luckArmed: this.packFeedback.isLuckArmed(),
+                            luckLabel: this.packFeedback.getLuckLabel(),
+                            selectedBaseDeckId: this.packFeedback.getSelectedBaseDeckId(),
+                            effectiveSealedDeckId: this.packFeedback.getEffectiveSealedDeckId(),
+                            peekCount: this.packFeedback.getPeekCount(),
+                            awakenCount: this.packFeedback.getAwakenCount(),
+                            lastPeekLabel: this.packFeedback.getLastPeekLabel(),
+                            lastHintText: this.packFeedback.getLastHintText(),
+                            cooldownRemainingSec: Number(this.packFeedback.getCooldownRemainingSec().toFixed(4)),
+                            pointerShakeEnergy: Number(this.packFeedback.getPointerShakeEnergy().toFixed(2)),
+                            packAura: aur,
+                            stageImpact: imp,
+                            pullBanner: {
+                                ...ban,
+                                rect: this.pullBannerView?.getScreenRect() ?? null,
+                            },
+                            viewDrawCalls: fbTel?.activeDrawCalls ?? 0,
+                            auraVisible: fbTel?.auraVisible ?? false,
+                            flareVisible: fbTel?.flareVisible ?? false,
                         };
                     })(),
                     eventLog: this.eventLog.slice(),
@@ -2486,6 +2918,8 @@ export class PackOpeningController extends Component {
                 this.reducedMotion = enabled;
                 this.spread.setReducedMotion(enabled);
                 this.particles.setReducedMotion(enabled);
+                this.stageImpact.setReducedMotion(enabled);
+                this.pullBanner.setReducedMotion(enabled);
                 this.refreshUi();
             },
             setPaused: (paused: boolean) => {
@@ -2526,6 +2960,33 @@ export class PackOpeningController extends Component {
             },
             setParticleOriginsVisible: (visible: boolean) => {
                 this.setParticleOriginsVisible(visible);
+            },
+            setFeedbackEnabled: (enabled: boolean) => {
+                this.feedbackEnabled = enabled;
+                this.stageFeedbackView?.setEnabled(enabled);
+                if (!enabled) {
+                    this.stageImpact.reset();
+                    this.pullBanner.hide();
+                }
+                this.refreshUi();
+            },
+            shakePackPeek: () => this.triggerShakePackPeek('debug'),
+            toggleLuckArmed: () => this.handleToggleLuckArmed(),
+            triggerDebugImpact: (rarity: 'ultra' | 'secret') => {
+                if (!this.feedbackEnabled) return false;
+                const ok = this.stageImpact.trigger(rarity, this.reducedMotion);
+                if (rarity === 'secret') {
+                    this.pullBanner.show('SECRET RARE DISCOVERED', '秘藏幻彩出货 · Astral (棱镜星尘)');
+                } else {
+                    this.pullBanner.show('ULTRA RARE HIT', '超稀有金卡 · Helios (逆闪异画)');
+                }
+                this.refreshUi();
+                return ok;
+            },
+            showDebugGodBanner: () => {
+                if (!this.feedbackEnabled) return;
+                this.pullBanner.showGodPackBanner();
+                this.refreshUi();
             },
             emitTestBurst: () => {
                 const m = this.computeMetrics(this.tmpViewport, this.tmpProj);

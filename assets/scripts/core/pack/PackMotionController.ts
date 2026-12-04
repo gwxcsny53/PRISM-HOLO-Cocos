@@ -161,6 +161,49 @@ export class PackMotionController {
     }
 
     /**
+     * Interrupts `enter` intro cleanly for shake-pack peek without applying grab squeeze (`main.js:1024-1027`).
+     */
+    public interruptIntroForPeek(): boolean {
+        if (this.stageState !== 'enter') return false;
+        this.stageState = 'idle';
+        return true;
+    }
+
+    /**
+     * Applies Shake-Pack Peek physical impulses converted from CSS (`main.js:1033-1036`):
+     * - `rzVelDeg`: Cocos Z angular impulse
+     * - `xVelCssPx`: CSS +right -> Cocos +X
+     * - `yUpVelCssPx`: Cocos +up velocity in CSS px/s (CSS `-y`)
+     * - `squeezeVelImpulse`: `+11` on `squeezeSpring`
+     */
+    public applyPeekImpulse(
+        rzVelDeg: number,
+        xVelCssPx: number,
+        yUpVelCssPx: number,
+        squeezeVelImpulse: number,
+        pxToWorld: number,
+        reducedMotion = false,
+    ): void {
+        if (reducedMotion) return;
+        this.packPose.rz.v += rzVelDeg;
+        this.packPose.x.v += xVelCssPx * pxToWorld;
+        this.packPose.y.v += yUpVelCssPx * pxToWorld;
+        this.squeezeSpring.v += squeezeVelImpulse;
+    }
+
+    /**
+     * Triggers the 360° Luck-Armed awakening spin (`main.js:1589-1592`):
+     * - `ry.configure(0.62, 0.24)` and non-normalized `ry.x -= 360`
+     * - Upward hop velocity (`CSS y.v -= 260` -> Cocos `+260 * pxToWorld`)
+     */
+    public triggerLuckAwakening(pxToWorld: number, reducedMotion = false): void {
+        if (reducedMotion) return;
+        this.packPose.ry.configure(0.62, 0.24);
+        this.packPose.ry.x -= 360;
+        this.packPose.y.v += 260 * pxToWorld;
+    }
+
+    /**
      * Triggers the pack entry animation matching `main.js:1680-1695`:
      * - `response = 0.7, bounce = 0.28`
      * - Initial offsets: right `+0.62 * viewport` (scaled to 2.2 world units),

@@ -58,7 +58,7 @@ function makeSnapshot(deckId = 'mixed', reducedMotion = false) {
 
     const god = getFixedTestDeck('all-high-rarity');
     assert.equal(god.isGodPack, true);
-    assert.ok(god.entries.every((e) => e.cardDefinition.rarity !== 'common'));
+    assert.ok(god.entries.every((e) => e.cardDefinition.rarity === 'holo' || e.cardDefinition.rarity === 'ultra' || e.cardDefinition.rarity === 'secret'));
 }
 
 // 2. Full lifecycle: snapshot one-shot -> staggered ejection -> bag-mouth trigger -> orbit -> fanned -> spread -> common autoFlip

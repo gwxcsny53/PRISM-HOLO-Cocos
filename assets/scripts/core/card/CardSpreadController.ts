@@ -136,7 +136,7 @@ const FIXED_HIGH_RARITY_ENTRIES: readonly PackCardEntry[] = [
     { instanceId: 'high_1_prismix_none', cardDefinition: PRISMIX_CARD, foilVariant: 'none' },
     { instanceId: 'high_2_helios_reverse', cardDefinition: HELIOS_CARD, foilVariant: 'reverse' },
     { instanceId: 'high_3_orbit_prism', cardDefinition: ORBIT_CARD, foilVariant: 'prism' },
-    { instanceId: 'high_4_blaze_none', cardDefinition: EMBER_CARD, foilVariant: 'none' },
+    { instanceId: 'high_4_orbit_none', cardDefinition: ORBIT_CARD, foilVariant: 'none' },
 ];
 
 export const FIXED_TEST_DECKS: Record<TestDeckId, PackOpeningData> = {
@@ -240,6 +240,39 @@ export class CardSpreadController {
 
     public getDeck(): PackOpeningData {
         return this.activeDeck;
+    }
+
+    /**
+     * Safely replaces the 5 sealed-pack cards while preserving `openingGeneration`,
+     * `clockSec`, and current sealed pack pose (`enter` / `idle`).
+     */
+    public swapSealedDeck(deck: PackOpeningData, viewport?: CardViewportMetrics): boolean {
+        if (this.stageState !== 'enter' && this.stageState !== 'idle') {
+            return false;
+        }
+        this.setDeck(deck);
+        for (let i = 0; i < 5; i++) {
+            const item = this.items[i];
+            item.phase = 'inside';
+            item.visible = false;
+            item.orbitInit = null;
+            item.ejectedEventFired = false;
+            item.landedEventFired = false;
+            item.elevated = false;
+            item.motion.setExternalDisplayMode('normal');
+            item.motion.resetForCard(item.entry.cardDefinition, {
+                variant: item.entry.foilVariant,
+                reducedMotion: this.reducedMotion,
+                slotIndex: item.slot,
+                cardIdx: item.idx,
+                settled: false,
+            });
+            item.motion.setPaused(this.paused);
+            if (viewport) {
+                item.lastFrame = item.motion.buildUnmanagedFrame(0, viewport, false, 0, 0, -0.078 - i * 0.034);
+            }
+        }
+        return true;
     }
 
     public setStageIdle(): void {

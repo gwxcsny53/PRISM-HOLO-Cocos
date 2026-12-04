@@ -48,7 +48,9 @@ import { TearInteractionController } from '../../core/pack/TearInteractionContro
 import { ORIG_PACK_HEIGHT_PX, TearSequenceController } from '../../core/pack/TearSequenceController';
 import { CardPrintBuilder } from '../card/CardPrintBuilder';
 import { PackView } from '../pack/PackView';
+import { RibbonJetController } from '../../core/effects/RibbonJetController';
 import { CardSpreadView, type ProjectedCardScreenRect, type SpreadResourceSummary } from './CardSpreadView';
+import { RibbonJetView, type RibbonLayerDebugMode } from '../effects/RibbonJetView';
 
 const { ccclass } = _decorator;
 
@@ -139,6 +141,36 @@ interface OpeningDebugHook {
             drawCalls: number;
             resources: SpreadResourceSummary | null;
         };
+        ribbon: {
+            enabled: boolean;
+            coarsePointer: boolean;
+            layerMode: RibbonLayerDebugMode;
+            boundsVisible: boolean;
+            ribbonActive: boolean;
+            activeBandCount: number;
+            tipX: number;
+            colorOffset: number;
+            jetStartY: number;
+            jetRadius0: number;
+            jetReach: number;
+            farDist: number;
+            tailDist: number;
+            waveCarry: number;
+            glowAlpha: number;
+            drained: boolean;
+            anchorFrozen: boolean;
+            anchorPosCss: [number, number];
+            anchorEulerDeg: [number, number, number];
+            anchorScale: [number, number];
+            vertexCount: number;
+            indexCount: number;
+            meshUpdateCount: number;
+            curveSampleMs: number;
+            triangulateMs: number;
+            uploadMs: number;
+            totalCpuMs: number;
+            activeDrawCallsEstimate: number;
+        };
         eventLog: OpeningEventLogItem[];
     };
     selectDeck: (id: TestDeckId) => void;
@@ -148,6 +180,10 @@ interface OpeningDebugHook {
     setPaused: (paused: boolean) => void;
     setTimeScale: (scale: number) => void;
     setDebugPanelVisible: (visible: boolean) => void;
+    setRibbonEnabled: (enabled: boolean) => void;
+    setRibbonPointerMode: (mode: 'auto' | 'fine' | 'coarse') => void;
+    setRibbonLayerMode: (mode: RibbonLayerDebugMode) => void;
+    setRibbonBoundsVisible: (visible: boolean) => void;
     finishTear: () => boolean;
     skipToSpread: () => void;
     flipAll: () => number;
@@ -189,6 +225,7 @@ export class PackOpeningController extends Component {
 
     private packView: PackView | null = null;
     private spreadView: CardSpreadView | null = null;
+    private ribbonView: RibbonJetView | null = null;
 
     private readonly packMotion = new PackMotionController();
     private tearContour: TearContour97 = generateTearLine();
@@ -198,6 +235,12 @@ export class PackOpeningController extends Component {
     private activeDeckId: TestDeckId = 'mixed';
     private readonly spread = new CardSpreadController(getFixedTestDeck('mixed'));
     private readonly spreadInteraction = new CardSpreadInteractionController();
+    private readonly ribbonJet = new RibbonJetController();
+
+    private ribbonEnabled = true;
+    private ribbonPointerMode: 'auto' | 'fine' | 'coarse' = 'auto';
+    private ribbonBoundsVisible = false;
+    private ribbonDebugGfx: Graphics | null = null;
 
     private reducedMotion = false;
     private paused = false;
@@ -277,6 +320,10 @@ export class PackOpeningController extends Component {
     private slowMoBtnLabel: Label | null = null;
     private reducedBtnLabel: Label | null = null;
     private godBtnLabel: Label | null = null;
+    private ribbonBtnLabel: Label | null = null;
+    private pointerModeBtnLabel: Label | null = null;
+    private ribbonLayerBtnLabel: Label | null = null;
+    private ribbonBoundsBtnLabel: Label | null = null;
     private readonly deckButtons: Map<TestDeckId, Graphics> = new Map();
     private readonly interactiveUiTargets: UiTargetRef[] = [];
 
@@ -366,6 +413,8 @@ export class PackOpeningController extends Component {
         this.packView = null;
         this.spreadView?.destroy();
         this.spreadView = null;
+        this.ribbonView?.destroy();
+        this.ribbonView = null;
 
         this.shadowMesh?.destroy();
         this.shadowMat?.destroy();
@@ -398,6 +447,7 @@ export class PackOpeningController extends Component {
             this.lastViewportW = m.rectWidth;
             this.lastViewportH = m.rectHeight;
             this.spread.updateViewportLayout(m.rectWidth, m.rectHeight, m.baseCardWidthCss);
+            this.ribbonJet.fitBounds(m.rectWidth, m.rectHeight, m.packWidthCss, m.packHeightCss, this.reducedMotion);
             this.rescaleUiForViewport();
         }
 
@@ -429,6 +479,8 @@ export class PackOpeningController extends Component {
             this.reducedMotion,
             this.pendingJustBurst,
         );
+        // Preserve first tear progression before optional checkAutoBurst zero-dt re-step (`JET-04`)
+        const firstTearDelta = seqState.deltaProgress;
         this.pendingJustBurst = false;
 
         if (!this.paused && this.tearInteraction.checkAutoBurst(this.packMotion, this.reducedMotion, m.rectHeight)) {
@@ -452,6 +504,8 @@ export class PackOpeningController extends Component {
         if (seqState.packFalling) {
             this.packMotion.setBurstFallRotation(seqState.direction);
         }
+
+        const ribbonBurstTick = Boolean(seqState.justBurst || this.pendingOpenBurst);
 
         // Start staggered card ejection cleanly right after tearSequence burst initializes `packFall`
         if (this.pendingOpenBurst) {
@@ -523,6 +577,42 @@ export class PackOpeningController extends Component {
         );
         this.spreadView.applyItems(this.spread.items);
 
+        // Advance 32-band rainbow Ribbon jet (`JET-04 ~ JET-12`) with unified clock and burst guard
+        if (this.ribbonView && this.ribbonEnabled) {
+            this.ribbonJet.step({
+                dt: effectiveDt,
+                stageState: this.spread.stageState,
+                progress: seqState.progress,
+                deltaProgress: firstTearDelta,
+                direction: seqState.direction,
+                justBurst: ribbonBurstTick,
+                packFalling: this.tearSequence.getPackFallState() !== null,
+                packPoseXCss: packMotionState.position[0] / m.pxToWorld,
+                packPoseYCss: -packMotionState.position[1] / m.pxToWorld,
+                packPoseRxDeg: packMotionState.eulerDeg[0],
+                packPoseRyDeg: packMotionState.eulerDeg[1],
+                packPoseRzDeg: packMotionState.eulerDeg[2],
+                packSqueeze: this.packMotion.squeezeSpring.x,
+                viewportWidthCss: m.rectWidth,
+                viewportHeightCss: m.rectHeight,
+                packWidthCss: m.packWidthCss,
+                packHeightCss: m.packHeightCss,
+                reducedMotion: this.reducedMotion,
+                coarsePointer: this.getEffectiveCoarsePointer(),
+            });
+            this.ribbonView.applyFrame(this.ribbonJet, {
+                viewportWidthCss: m.rectWidth,
+                packWidthCss: m.packWidthCss,
+                packHeightCss: m.packHeightCss,
+                pxToWorld: m.pxToWorld,
+            });
+        } else {
+            this.ribbonView?.hideAllMeshes();
+        }
+        if (this.ribbonBoundsVisible) {
+            this.renderRibbonDebugOverlay(m);
+        }
+
         this.cpuUpdateMs = performance.now() - t0;
         if (this.cpuUpdateMs > this.maxCpuUpdateMs) {
             this.maxCpuUpdateMs = this.cpuUpdateMs;
@@ -557,6 +647,7 @@ export class PackOpeningController extends Component {
         let cardCharEff: EffectAsset | null = null;
         let cardBackEff: EffectAsset | null = null;
         let cardAuraEff: EffectAsset | null = null;
+        let ribbonEff: EffectAsset | null = null;
 
         const charPathsSet = new Set<string>();
         const deckKeys = Object.keys(FIXED_TEST_DECKS) as TestDeckId[];
@@ -568,7 +659,7 @@ export class PackOpeningController extends Component {
         const uniqueCharPaths = Array.from(charPathsSet);
         const charTexMap = new Map<string, Texture2D>();
 
-        const totalNeeded = 9 + uniqueCharPaths.length;
+        const totalNeeded = 10 + uniqueCharPaths.length;
         let done = 0;
 
         const tryAssemble = () => {
@@ -585,6 +676,12 @@ export class PackOpeningController extends Component {
             const initDeck = this.spread.getDeck();
             this.applyPackThemeForDeck(initDeck.isGodPack, initDeck.themeId);
 
+            if (ribbonEff) {
+                const siblingParent = this.node.scene ?? this.node;
+                this.ribbonView = new RibbonJetView(siblingParent, ribbonEff);
+                this.ribbonView.setEnabled(this.ribbonEnabled);
+            }
+
             const fallbackTex = charTexMap.values().next().value ?? mascotTex;
             this.spreadView = new CardSpreadView(this.cardsRootAnchor ?? this.node, initDeck, {
                 baseEffect: cardBaseEff,
@@ -596,6 +693,17 @@ export class PackOpeningController extends Component {
                 preloadedCharTextures: charTexMap,
             });
 
+            const m = this.computeMetrics(this.tmpViewport, this.tmpProj);
+            this.ribbonJet.resetForNewPack(
+                {
+                    viewportWidthCss: m.rectWidth,
+                    viewportHeightCss: m.rectHeight,
+                    packWidthCss: m.packWidthCss,
+                    packHeightCss: m.packHeightCss,
+                },
+                this.reducedMotion,
+                this.getEffectiveCoarsePointer(),
+            );
             this.packMotion.triggerIntro(this.reducedMotion);
             this.tearDirty = true;
             this.syncTearImmediate();
@@ -650,6 +758,11 @@ export class PackOpeningController extends Component {
         });
         resources.load('effects/card-aura', EffectAsset, (e, a) => {
             if (!e) cardAuraEff = a;
+            else console.error(e);
+            markDone();
+        });
+        resources.load('effects/ribbon-jet', EffectAsset, (e, a) => {
+            if (!e) ribbonEff = a;
             else console.error(e);
             markDone();
         });
@@ -906,6 +1019,7 @@ export class PackOpeningController extends Component {
         this.lastViewportW = m.rectWidth;
         this.lastViewportH = m.rectHeight;
         this.spread.updateViewportLayout(m.rectWidth, m.rectHeight, m.baseCardWidthCss);
+        this.ribbonJet.fitBounds(m.rectWidth, m.rectHeight, m.packWidthCss, m.packHeightCss, this.reducedMotion);
         this.rescaleUiForViewport();
     };
 
@@ -1192,10 +1306,20 @@ export class PackOpeningController extends Component {
         this.packMotion.triggerIntro(this.reducedMotion);
 
         const m = this.computeMetrics(this.tmpViewport, this.tmpProj);
-        void m;
         this.spreadView.applyDeck(deck);
         this.spread.resetForNewPack(deck, this.tmpViewport);
         this.spreadView.applyItems(this.spread.items);
+        this.ribbonJet.resetForNewPack(
+            {
+                viewportWidthCss: m.rectWidth,
+                viewportHeightCss: m.rectHeight,
+                packWidthCss: m.packWidthCss,
+                packHeightCss: m.packHeightCss,
+            },
+            this.reducedMotion,
+            this.getEffectiveCoarsePointer(),
+        );
+        this.ribbonView?.hideAllMeshes();
 
         this.tearDirty = true;
         this.syncTearImmediate();
@@ -1442,19 +1566,27 @@ export class PackOpeningController extends Component {
         });
         this.playAgainBtnNode = playAgainBtn.node;
 
+        // Ribbon Anchor/Bounds overlay (`JET-15`, hidden by default)
+        const ribbonDbgNode = new Node('RibbonDebugOverlay');
+        ribbonDbgNode.layer = Layers.Enum.UI_2D;
+        ribbonDbgNode.parent = controls;
+        ribbonDbgNode.addComponent(UITransform).setContentSize(1280, 720);
+        this.ribbonDebugGfx = ribbonDbgNode.addComponent(Graphics);
+        ribbonDbgNode.active = false;
+
         // Collapsible Debug Dock (hidden by default)
         const debugDock = new Node('DebugDock');
         this.debugDockNode = debugDock;
         debugDock.layer = Layers.Enum.UI_2D;
         debugDock.parent = controls;
-        debugDock.addComponent(UITransform).setContentSize(720, 146);
+        debugDock.addComponent(UITransform).setContentSize(720, 186);
         const dbgW = debugDock.addComponent(Widget);
         dbgW.isAlignBottom = true;
         dbgW.isAlignHorizontalCenter = true;
         dbgW.bottom = 78;
 
         // Row 1: 3 Fixed Test Decks
-        const r1Y = 46;
+        const r1Y = 66;
         const deckConfigs: Array<{ id: TestDeckId; label: string; x: number }> = [
             { id: 'mixed', label: 'Deck: Mixed', x: -210 },
             { id: 'foil-variant', label: 'Deck: Foil', x: -70 },
@@ -1474,7 +1606,7 @@ export class PackOpeningController extends Component {
         this.godBtnLabel = godBtn.label;
 
         // Row 2: Flow & Timing Controls
-        const r2Y = 8;
+        const r2Y = 30;
         this.makeButton(debugDock, 'FinishBtn', -235, r2Y, 102, 30, 'Finish Tear', () => {
             this.triggerFinishOpening();
         });
@@ -1503,8 +1635,38 @@ export class PackOpeningController extends Component {
         });
         this.reducedBtnLabel = redBtn.label;
 
-        // Row 3: Live Orbit / Slot / Frame Telemetry
-        this.debugInfoLabel = this.makeText(debugDock, 'DebugInfo', 'Stage: -- | Gen: 0', 0, -34, 13, 'center');
+        // Row 3: Ribbon Debug Controls (`JET-15`)
+        const r3Y = -6;
+        const ribbonBtn = this.makeButton(debugDock, 'RibbonToggleBtn', -215, r3Y, 124, 30, 'Ribbon: ON', () => {
+            this.ribbonEnabled = !this.ribbonEnabled;
+            this.ribbonView?.setEnabled(this.ribbonEnabled);
+            this.refreshUi();
+        });
+        this.ribbonBtnLabel = ribbonBtn.label;
+
+        const ptrModeBtn = this.makeButton(debugDock, 'PointerModeBtn', -78, r3Y, 130, 30, 'Mode: Auto', () => {
+            const order: Array<'auto' | 'fine' | 'coarse'> = ['auto', 'fine', 'coarse'];
+            this.ribbonPointerMode = order[(order.indexOf(this.ribbonPointerMode) + 1) % order.length];
+            this.refreshUi();
+        });
+        this.pointerModeBtnLabel = ptrModeBtn.label;
+
+        const layerBtn = this.makeButton(debugDock, 'RibbonLayerBtn', 72, r3Y, 146, 30, 'Layer: All', () => {
+            const modes: RibbonLayerDebugMode[] = ['all', 'band-only', 'seam-only', 'glow-only', 'mote-only'];
+            const cur = this.ribbonView?.getLayerMode() ?? 'all';
+            const next = modes[(modes.indexOf(cur) + 1) % modes.length];
+            this.ribbonView?.setLayerMode(next);
+            this.refreshUi();
+        });
+        this.ribbonLayerBtnLabel = layerBtn.label;
+
+        const boundsBtn = this.makeButton(debugDock, 'RibbonBoundsBtn', 218, r3Y, 124, 30, 'Bounds: OFF', () => {
+            this.setRibbonBoundsVisible(!this.ribbonBoundsVisible);
+        });
+        this.ribbonBoundsBtnLabel = boundsBtn.label;
+
+        // Row 4: Live Orbit / Ribbon / Frame Telemetry
+        this.debugInfoLabel = this.makeText(debugDock, 'DebugInfo', 'Stage: -- | Gen: 0', 0, -46, 13, 'center');
 
         this.rescaleUiForViewport();
         this.refreshUi();
@@ -1515,6 +1677,89 @@ export class PackOpeningController extends Component {
         this.tearSequence.setPaused(paused);
         this.spread.setPaused(paused);
         this.refreshUi();
+    }
+
+    private getEffectiveCoarsePointer(): boolean {
+        if (this.ribbonPointerMode === 'coarse') return true;
+        if (this.ribbonPointerMode === 'fine') return false;
+        return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+            ? window.matchMedia('(pointer: coarse)').matches
+            : false;
+    }
+
+    private setRibbonBoundsVisible(visible: boolean): void {
+        this.ribbonBoundsVisible = visible;
+        if (this.ribbonDebugGfx) {
+            this.ribbonDebugGfx.node.active = visible;
+            if (!visible) {
+                this.ribbonDebugGfx.clear();
+            } else {
+                const m = this.computeMetrics(this.tmpViewport, this.tmpProj);
+                this.renderRibbonDebugOverlay(m);
+            }
+        }
+        this.refreshUi();
+    }
+
+    private renderRibbonDebugOverlay(m: {
+        rectLeft: number;
+        rectTop: number;
+        rectWidth: number;
+        rectHeight: number;
+        pxToWorld: number;
+        packWidthCss: number;
+        packHeightCss: number;
+    }): void {
+        const gfx = this.ribbonDebugGfx;
+        if (!gfx || !this.ribbonBoundsVisible || !this.mainCamera) return;
+        gfx.clear();
+
+        const uiTrans = this.node.getComponent(UITransform);
+        const uiW = uiTrans?.width || 1280;
+        const uiH = uiTrans?.height || 720;
+        const camW = this.mainCamera.camera?.width || m.rectWidth;
+        const camH = this.mainCamera.camera?.height || m.rectHeight;
+
+        const unit = m.packWidthCss / 100;
+        const svgTopLocalYCss = -m.packHeightCss * 0.5 + m.packHeightCss * 0.106 - m.packWidthCss * 0.6;
+        const b = this.ribbonJet.clipBbox;
+        const anchorNode = this.ribbonView?.anchorNode;
+        if (!anchorNode) return;
+        const wm = anchorNode.worldMatrix;
+
+        const svgToUi = (sx: number, sy: number): [number, number] => {
+            const lx = (sx - 50) * unit * m.pxToWorld;
+            const ly = -(svgTopLocalYCss + sy * unit) * m.pxToWorld;
+            this.tmpOriginWorld.set(lx, ly, 0);
+            Vec3.transformMat4(this.tmpOriginWorld, this.tmpOriginWorld, wm);
+            this.mainCamera!.worldToScreen(this.tmpOriginWorld, this.tmpOriginScreen);
+            const u = this.tmpOriginScreen.x / camW;
+            const v = this.tmpOriginScreen.y / camH;
+            return [(u - 0.5) * uiW, (v - 0.5) * uiH];
+        };
+
+        const [x0, y0] = svgToUi(b.x, b.y);
+        const [x1, y1] = svgToUi(b.x + b.width, b.y);
+        const [x2, y2] = svgToUi(b.x + b.width, b.y + b.height);
+        const [x3, y3] = svgToUi(b.x, b.y + b.height);
+        gfx.strokeColor = new Color(92, 230, 255, 220);
+        gfx.lineWidth = 1.6;
+        gfx.moveTo(x0, y0);
+        gfx.lineTo(x1, y1);
+        gfx.lineTo(x2, y2);
+        gfx.lineTo(x3, y3);
+        gfx.close();
+        gfx.stroke();
+
+        // Anchor origin crosshair at (50, jetStartY)
+        const [ax, ay] = svgToUi(50, this.ribbonJet.jetStartY);
+        gfx.strokeColor = new Color(255, 212, 84, 240);
+        gfx.lineWidth = 2.0;
+        gfx.moveTo(ax - 10, ay);
+        gfx.lineTo(ax + 10, ay);
+        gfx.moveTo(ax, ay - 10);
+        gfx.lineTo(ax, ay + 10);
+        gfx.stroke();
     }
 
     private rescaleUiForViewport(): void {
@@ -1588,14 +1833,32 @@ export class PackOpeningController extends Component {
         if (this.godBtnLabel) {
             this.godBtnLabel.string = isGod ? 'God: ON' : 'God: OFF';
         }
+        if (this.ribbonBtnLabel) {
+            this.ribbonBtnLabel.string = this.ribbonEnabled ? 'Ribbon: ON' : 'Ribbon: OFF';
+        }
+        if (this.pointerModeBtnLabel) {
+            this.pointerModeBtnLabel.string =
+                this.ribbonPointerMode === 'auto'
+                    ? `Mode: Auto(${this.getEffectiveCoarsePointer() ? 'C' : 'F'})`
+                    : this.ribbonPointerMode === 'coarse'
+                      ? 'Mode: Coarse'
+                      : 'Mode: Fine';
+        }
+        if (this.ribbonLayerBtnLabel) {
+            const lm = this.ribbonView?.getLayerMode() ?? 'all';
+            this.ribbonLayerBtnLabel.string = `Layer: ${lm}`;
+        }
+        if (this.ribbonBoundsBtnLabel) {
+            this.ribbonBoundsBtnLabel.string = this.ribbonBoundsVisible ? 'Bounds: ON' : 'Bounds: OFF';
+        }
         this.deckButtons.forEach((gfx, id) => {
             this.paintButtonBg(gfx, 130, 30, this.activeDeckId === id);
         });
         if (this.debugInfoLabel && this.debugPanelVisible) {
             const dc = director.root?.device?.numDrawCalls ?? 0;
             const orbitS = this.spread.orbitStartedAtSec !== null ? this.spread.orbitStartedAtSec.toFixed(2) : '--';
-            const phases = this.spread.items.map((it) => `${it.slot}:${it.phase[0]}`).join(' ');
-            this.debugInfoLabel.string = `Gen ${this.spread.openingGeneration} | Orbit@${orbitS}s | ${phases} | DC:${dc} (${this.cpuUpdateMs.toFixed(2)}ms)`;
+            const ribV = this.ribbonView?.getTelemetry().vertexCount ?? 0;
+            this.debugInfoLabel.string = `Gen ${this.spread.openingGeneration} | Orbit@${orbitS}s | Rib ${this.ribbonJet.activeBandCount}/32 V:${ribV} | DC:${dc} (${this.cpuUpdateMs.toFixed(2)}ms)`;
         }
     }
 
@@ -1774,6 +2037,44 @@ export class PackOpeningController extends Component {
                         drawCalls: director.root?.device?.numDrawCalls ?? 0,
                         resources: this.spreadView?.getResourceSummary() ?? null,
                     },
+                    ribbon: (() => {
+                        const rTel = this.ribbonView?.getTelemetry();
+                        const tipX =
+                            this.tearSequence.getDirection() > 0
+                                ? this.tearSequence.p.x * 100
+                                : 100 - this.tearSequence.p.x * 100;
+                        const a = this.ribbonJet.frozenAnchor;
+                        return {
+                            enabled: this.ribbonEnabled,
+                            coarsePointer: this.getEffectiveCoarsePointer(),
+                            layerMode: this.ribbonView?.getLayerMode() ?? 'all',
+                            boundsVisible: this.ribbonBoundsVisible,
+                            ribbonActive: this.ribbonJet.shouldRender && this.ribbonEnabled,
+                            activeBandCount: this.ribbonJet.activeBandCount,
+                            tipX: Number(tipX.toFixed(2)),
+                            colorOffset: this.ribbonJet.colorOffset,
+                            jetStartY: Number(this.ribbonJet.jetStartY.toFixed(3)),
+                            jetRadius0: Number(this.ribbonJet.jetRadius0.toFixed(3)),
+                            jetReach: Number(this.ribbonJet.jetReach.toFixed(2)),
+                            farDist: Number(this.ribbonJet.farDist.toFixed(2)),
+                            tailDist: Number(this.ribbonJet.tailDist.toFixed(2)),
+                            waveCarry: Number(this.ribbonJet.waveCarry.toFixed(3)),
+                            glowAlpha: Number(this.ribbonJet.glowAlpha.toFixed(4)),
+                            drained: this.ribbonJet.jetDrained,
+                            anchorFrozen: a.frozen,
+                            anchorPosCss: [Number(a.xCss.toFixed(2)), Number(a.yCss.toFixed(2))],
+                            anchorEulerDeg: [Number(a.rxDeg.toFixed(2)), Number(a.ryDeg.toFixed(2)), Number(a.rzDeg.toFixed(2))],
+                            anchorScale: [Number(a.scaleX.toFixed(4)), Number(a.scaleY.toFixed(4))],
+                            vertexCount: rTel?.vertexCount ?? 0,
+                            indexCount: rTel?.indexCount ?? 0,
+                            meshUpdateCount: rTel?.meshUpdateCount ?? 0,
+                            curveSampleMs: rTel?.curveSampleMs ?? 0,
+                            triangulateMs: rTel?.triangulateMs ?? 0,
+                            uploadMs: rTel?.uploadMs ?? 0,
+                            totalCpuMs: rTel?.totalCpuMs ?? 0,
+                            activeDrawCallsEstimate: rTel?.activeDrawCallsEstimate ?? 0,
+                        };
+                    })(),
                     eventLog: this.eventLog.slice(),
                 };
             },
@@ -1803,6 +2104,22 @@ export class PackOpeningController extends Component {
             setDebugPanelVisible: (visible: boolean) => {
                 this.debugPanelVisible = visible;
                 this.refreshUi();
+            },
+            setRibbonEnabled: (enabled: boolean) => {
+                this.ribbonEnabled = enabled;
+                this.ribbonView?.setEnabled(enabled);
+                this.refreshUi();
+            },
+            setRibbonPointerMode: (mode: 'auto' | 'fine' | 'coarse') => {
+                this.ribbonPointerMode = mode;
+                this.refreshUi();
+            },
+            setRibbonLayerMode: (mode: RibbonLayerDebugMode) => {
+                this.ribbonView?.setLayerMode(mode);
+                this.refreshUi();
+            },
+            setRibbonBoundsVisible: (visible: boolean) => {
+                this.setRibbonBoundsVisible(visible);
             },
             finishTear: () => this.triggerFinishOpening(),
             skipToSpread: () => {

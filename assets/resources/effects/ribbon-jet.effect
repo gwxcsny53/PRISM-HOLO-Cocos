@@ -1,0 +1,130 @@
+CCEffect %{
+  techniques:
+  - name: ribbon-bands
+    passes:
+    - vert: ribbon-jet-vs:vert
+      frag: ribbon-jet-fs:fragBands
+      rasterizerState:
+        cullMode: none
+      depthStencilState:
+        depthTest: true
+        depthWrite: false
+      blendState:
+        targets:
+        - blend: true
+          blendSrc: src_alpha
+          blendDst: one_minus_src_alpha
+          blendSrcAlpha: src_alpha
+          blendDstAlpha: one_minus_src_alpha
+      properties:
+        jetParams: { value: [1.0, 62.5, 45.0, 1.0] }
+        fadeStops: { value: [0.0, 0.0, 0.1, 0.2] }
+  - name: ribbon-motes
+    passes:
+    - vert: ribbon-jet-vs:vert
+      frag: ribbon-jet-fs:fragMotes
+      rasterizerState:
+        cullMode: none
+      depthStencilState:
+        depthTest: true
+        depthWrite: false
+      blendState:
+        targets:
+        - blend: true
+          blendSrc: src_alpha
+          blendDst: one_minus_src_alpha
+          blendSrcAlpha: src_alpha
+          blendDstAlpha: one_minus_src_alpha
+      properties:
+        jetParams: { value: [1.0, 62.5, 45.0, 1.0] }
+        fadeStops: { value: [0.0, 0.0, 0.1, 0.2] }
+}%
+
+CCProgram ribbon-jet-vs %{
+  precision highp float;
+  #include <legacy/input>
+  #include <builtin/uniforms/cc-global>
+  #include <legacy/decode-base>
+  #include <legacy/local-batch>
+
+  in vec4 a_color;
+
+  out vec2 v_uv;
+  out vec4 v_color;
+
+  vec4 vert () {
+    vec4 position;
+    CCVertInput(position);
+
+    mat4 matWorld;
+    CCGetWorldMatrix(matWorld);
+
+    v_uv = a_texCoord;
+    v_color = a_color;
+
+    return cc_matProj * (cc_matView * matWorld) * position;
+  }
+}%
+
+CCProgram ribbon-jet-fs %{
+  precision highp float;
+  #include <legacy/output>
+
+  in vec2 v_uv;
+  in vec4 v_color;
+
+  uniform RibbonJetUniforms {
+    // x: glowAlpha [0..1], y: jetStartY, z: jetRadius0, w: radialMaskEnabled (0 or 1)
+    vec4 jetParams;
+    // Normalized radial stops in [0..1] along JET_SPAN=1500
+    vec4 fadeStops;
+  };
+
+  vec4 fragBands () {
+    float glowAlpha = clamp(jetParams.x, 0.0, 1.0);
+    if (glowAlpha < 0.002) discard;
+
+    float maskAlpha = 1.0;
+    if (jetParams.w > 0.5) {
+      float centerY = jetParams.y + jetParams.z;
+      float dNorm = length(v_uv - vec2(50.0, centerY)) / 1500.0;
+      float s0 = fadeStops.x;
+      float s1 = fadeStops.y;
+      float s2 = fadeStops.z;
+      float s3 = fadeStops.w;
+
+      // Safe evaluation when stops coincide or tail approaches tip
+      float aIn = (s1 - s0 > 1e-5) ? clamp((dNorm - s0) / (s1 - s0), 0.0, 1.0) : step(s1, dNorm);
+      float aOut = (s3 - s2 > 1e-5) ? (1.0 - clamp((dNorm - s2) / (s3 - s2), 0.0, 1.0)) : (1.0 - step(s2, dNorm));
+      maskAlpha = clamp(aIn * aOut, 0.0, 1.0);
+    }
+
+    float finalAlpha = clamp(v_color.a * maskAlpha * glowAlpha, 0.0, 1.0);
+    if (finalAlpha < 0.003) discard;
+
+    return CCFragOutput(vec4(v_color.rgb, finalAlpha));
+  }
+
+  vec4 fragMotes () {
+    float glowAlpha = clamp(jetParams.x, 0.0, 1.0);
+    if (glowAlpha < 0.002) discard;
+
+    float d = length(v_uv);
+    if (d >= 1.0) discard;
+
+    // Exact 3-stop radial gradient: 0.2 -> 1.0, 0.45 -> 0.55, 1.0 -> 0.0
+    float radialAlpha = 0.0;
+    if (d <= 0.2) {
+      radialAlpha = 1.0;
+    } else if (d <= 0.45) {
+      radialAlpha = mix(1.0, 0.55, (d - 0.2) / 0.25);
+    } else {
+      radialAlpha = mix(0.55, 0.0, (d - 0.45) / 0.55);
+    }
+
+    float finalAlpha = clamp(v_color.a * radialAlpha * glowAlpha, 0.0, 1.0);
+    if (finalAlpha < 0.003) discard;
+
+    return CCFragOutput(vec4(v_color.rgb, finalAlpha));
+  }
+}%

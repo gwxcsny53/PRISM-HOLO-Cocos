@@ -220,6 +220,7 @@ export class CardPrototypeController extends Component {
     private webEventsBound = false;
 
     start(): void {
+        CardPrintBuilder.acquireSharedScope();
         if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
             this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         }
@@ -273,7 +274,7 @@ export class CardPrototypeController extends Component {
         this.shadowMat?.destroy();
         this.shadowTex?.destroy();
 
-        CardPrintBuilder.releaseSharedTextures();
+        CardPrintBuilder.releaseSharedScope();
 
         const g = globalThis as unknown as { __PRISM_CARD_DEBUG__?: CardDebugHook };
         if (g.__PRISM_CARD_DEBUG__) {
@@ -561,8 +562,8 @@ export class CardPrototypeController extends Component {
     }
 
     private setFiveCardStress(enabled: boolean): void {
-        const myToken = ++this.stressToken;
         this.clearStressCards();
+        const myToken = ++this.stressToken;
         if (!enabled || !this.baseEffectAsset || !this.holoEffectAsset || !this.cardRoot || this.isDestroyed) {
             return;
         }

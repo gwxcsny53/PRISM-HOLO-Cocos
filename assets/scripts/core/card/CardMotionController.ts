@@ -218,6 +218,7 @@ export class CardMotionController {
     private reducedMotion = false;
     private hoverTargetActive = false;
     private paused = false;
+    public externalDisplayMode: 'normal' | 'retreat-for-zoom' = 'normal';
 
     private autoFlipDueSec = Number.POSITIVE_INFINITY;
     private revealSettledFired = false;
@@ -375,8 +376,11 @@ export class CardMotionController {
         }
     }
 
-    /** S2.3.4 integration contract: marks card as settled in a fan slot and schedules auto-flip if eligible. */
-    public setSettled(slotPose: Partial<CardFanPose>, slotIndex = 0): void {
+    /**
+     * S2.3.4 integration contract: marks card as settled in a fan slot and schedules auto-flip if eligible.
+     * When `preserveCurrentPose = true` (hand-off from orbit), keeps live spring state to avoid jumps.
+     */
+    public setSettled(slotPose: Partial<CardFanPose>, slotIndex = 0, preserveCurrentPose = false): void {
         this.slotIndex = slotIndex;
         this.fan = {
             x: slotPose.x ?? 0,
@@ -387,6 +391,15 @@ export class CardMotionController {
             rz: slotPose.rz ?? 0,
             s: slotPose.s ?? 1,
         };
+        if (!preserveCurrentPose) {
+            this.pose.x.reset(this.fan.x);
+            this.pose.y.reset(this.fan.y);
+            this.pose.z.reset(this.fan.z);
+            this.pose.rx.reset(this.fan.rx);
+            this.pose.ry.reset(this.fan.ry);
+            this.pose.rz.reset(this.fan.rz);
+            this.pose.s.reset(this.fan.s);
+        }
         this.pose.x.configure(0.5, 0.22);
         this.pose.y.configure(0.5, 0.22);
         this.pose.z.configure(0.5, 0.22);
@@ -397,6 +410,22 @@ export class CardMotionController {
         this.settled = true;
 
         this.scheduleAutoFlipIfCommon();
+    }
+
+    /** Updates fan slot target cleanly on viewport resize without resetting revealed/autoFlip state. */
+    public updateFanPose(slotPose: Partial<CardFanPose>): void {
+        if (slotPose.x !== undefined) this.fan.x = slotPose.x;
+        if (slotPose.y !== undefined) this.fan.y = slotPose.y;
+        if (slotPose.z !== undefined) this.fan.z = slotPose.z;
+        if (slotPose.rx !== undefined) this.fan.rx = slotPose.rx;
+        if (slotPose.ry !== undefined) this.fan.ry = slotPose.ry;
+        if (slotPose.rz !== undefined) this.fan.rz = slotPose.rz;
+        if (slotPose.s !== undefined) this.fan.s = slotPose.s;
+    }
+
+    /** Explicit spread display override so neighbor retreat during another card's zoom is never overwritten. */
+    public setExternalDisplayMode(mode: 'normal' | 'retreat-for-zoom'): void {
+        this.externalDisplayMode = mode;
     }
 
     public resetForCard(card: CardDefinition, opts: CardMotionResetOptions = {}): void {
@@ -444,6 +473,7 @@ export class CardMotionController {
         this.zoomed = false;
         this.kbFocused = false;
         this.hoverTargetActive = false;
+        this.externalDisplayMode = 'normal';
         this.touchHoldUntil = 0;
         this.flippedAt = -10;
         this.autoFlipScheduled = false;
@@ -544,6 +574,7 @@ export class CardMotionController {
 
     public clearHoverAndTouch(): void {
         this.hoverTargetActive = false;
+        this.externalDisplayMode = 'normal';
         this.touchHoldUntil = 0;
     }
 
@@ -571,7 +602,7 @@ export class CardMotionController {
         return true;
     }
 
-    public step(dt: number, viewport: CardViewportMetrics): CardMotionFrame {
+    public step(dt: number, viewport: CardViewportMetrics, depthZBiasWorld = 0): CardMotionFrame {
         const clampedDt = !this.paused && Number.isFinite(dt) && dt > 0 ? Math.min(0.05, dt) : 0;
         this.clockSec += clampedDt;
         const motionScale = this.reducedMotion ? 0 : 1;
@@ -581,11 +612,13 @@ export class CardMotionController {
         }
 
         if (!this.paused && this.settled) {
+            const retreating = this.externalDisplayMode === 'retreat-for-zoom';
             const active =
-                this.zoomed ||
-                this.hoverTargetActive ||
-                this.clockSec < this.touchHoldUntil ||
-                this.kbFocused;
+                !retreating &&
+                (this.zoomed ||
+                    this.hoverTargetActive ||
+                    this.clockSec < this.touchHoldUntil ||
+                    this.kbFocused);
             this.hovered = active;
 
             if (this.kbFocused && !this.hoverTargetActive && !this.zoomed) {
@@ -626,6 +659,15 @@ export class CardMotionController {
                 this.pose.s.to = baseScale * safeMul;
                 this.pose.rx.to = (0.5 - this.hy) * 32;
                 this.pose.ry.to = (this.hx - 0.5) * 36;
+            } else if (this.externalDisplayMode === 'retreat-for-zoom') {
+                this.hovered = false;
+                this.pose.x.to = f.x * 1.06;
+                this.pose.y.to = f.y + 18;
+                this.pose.z.to = f.z - 80;
+                this.pose.rz.to = f.rz;
+                this.pose.s.to = f.s * 0.92;
+                this.pose.rx.to = 0;
+                this.pose.ry.to = 0;
             } else {
                 const tiltSign = this.revealed ? 1 : -1;
                 this.pose.x.to = f.x;
@@ -672,9 +714,41 @@ export class CardMotionController {
         this.stepExpressions(clampedDt);
         this.stepBackAura(clampedDt);
 
-        // Final pose outputs (`main.js:2322-2341`)
-        const rx = this.pose.rx.x - clamp(this.pose.y.v * 0.006, -8, 8);
-        const tiltRy = this.pose.ry.x + clamp(this.pose.x.v * 0.008, -12, 12);
+        return this.finalizeFrameOutput(viewport, true, 0, 0, depthZBiasWorld);
+    }
+
+    /**
+     * S2.3.4 helper: syncs `CardMotionFrame` while card is in `inside` / `ejected` / `orbit`
+     * without double-stepping `pose` springs (called after `CardSpreadController` advances ejection/orbit).
+     */
+    public buildUnmanagedFrame(
+        clampedDt: number,
+        viewport: CardViewportMetrics,
+        isFreeRotation: boolean,
+        packRxDeg: number,
+        packRyDeg: number,
+        depthZBiasWorld = 0,
+    ): CardMotionFrame {
+        this.clockSec += clampedDt;
+        this.stepExpressions(clampedDt);
+        this.stepBackAura(clampedDt);
+        return this.finalizeFrameOutput(viewport, isFreeRotation, packRxDeg, packRyDeg, depthZBiasWorld);
+    }
+
+    private finalizeFrameOutput(
+        viewport: CardViewportMetrics,
+        isFreeRotation: boolean,
+        packRxDeg: number,
+        packRyDeg: number,
+        depthZBiasWorld: number,
+    ): CardMotionFrame {
+        // Final pose outputs (`main.js:2321-2341`)
+        const rx = isFreeRotation
+            ? this.pose.rx.x - clamp(this.pose.y.v * 0.006, -8, 8)
+            : packRxDeg;
+        const tiltRy = isFreeRotation
+            ? this.pose.ry.x + clamp(this.pose.x.v * 0.008, -12, 12)
+            : packRyDeg;
         const totalRy = tiltRy + this.flip.x;
         const rz = this.pose.rz.x;
 
@@ -710,6 +784,7 @@ export class CardMotionController {
             viewport.cameraDistanceZ,
             fOut.worldPosition,
         );
+        fOut.worldPosition[2] += depthZBiasWorld;
         cssCardRotationToQuat(rz, rx, totalRy, fOut.worldQuaternion);
         fOut.worldScale = fOut.cssScale;
 

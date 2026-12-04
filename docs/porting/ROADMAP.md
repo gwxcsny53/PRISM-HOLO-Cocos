@@ -9,8 +9,9 @@
 - S2.2.3.1（卡包手势误触修复）：PASS — 已完成按指针 ID 全生命周期手势归属绑定、零外扩严格局部命中与 `HIT-01～HIT-15` 双端实测回归（见 `docs/reports/PRISM-S2.2.3.1-report.md`）。
 - S2.3.1（卡牌基础三维表现）：PASS — 已完成 `CardData`/`CardGeometry`（5:7、5.2% 圆角、不镜像背面、闭合侧壁与独立角色 Z 浮出）、`CardPrintBuilder` Canvas 印刷、`card-base.effect` 基础 Unlit、`CardView` 与独立 `CardPrototype.scene`（Mochi 001/012），及单测/双 Web 构建/无头 WebGL 实机验证（见 `docs/reports/PRISM-S2.3.1-report.md`）。
 - S2.3.2（卡牌全息 Shader 开发）：PASS — 已完成 6 张代表卡与 3 种异画定义、零依赖 `CardHoloData` 光学及 15 种稀有度×变体级联参数、`card-holo.effect` 单 Pass 7 层全息合成、`CardPrintBuilder` 分层纹理与 `256×256` 共享噪点/共享卡背、`CardView` 复用与 `CardPrototypeController` 光学调测 Dock、全量 6 套核心单测及双 Web 实机渲染验证（见 `docs/reports/PRISM-S2.3.2-report.md`）。
-- S2.3.3（卡牌三维倾斜与翻转交互）：COMPLETED（待验收） — 已完成 `CardMotionController`/`CardInteractionController`（240Hz 弹簧、Common None 自动揭晓、鼠标/触摸倾斜与 1.1s 反馈、CSS↔Cocos 四元数矩阵对齐、90° 角色浮出、`card-character.effect` 眨眼/Joy、`card-back.effect` 徽章缩放与 `card-aura.effect` 卡背悬念光环、放大检视三路退出、捕获期键盘接入、S2.3.2 技术债清理）、全量 8 套核心单测及双 Web 真实输入交互验证（见 `docs/reports/PRISM-S2.3.3-report.md`）。
-- S2.3.4–S2.x：待 S2.3.3 验收通过后依次推进五卡飞出/螺旋轨道与扇形布局、Ribbon 与粒子组合及音频输入。
+- S2.3.3（卡牌三维倾斜与翻转交互）：PASS — 已完成 `CardMotionController`/`CardInteractionController`（240Hz 弹簧、Common None 自动揭晓、鼠标/触摸倾斜与 1.1s 反馈、CSS↔Cocos 四元数矩阵对齐、90° 角色浮出、`card-character.effect` 眨眼/Joy、`card-back.effect` 徽章缩放与 `card-aura.effect` 卡背悬念光环、放大检视三路退出、捕获期键盘接入、S2.3.2 技术债清理）、全量 8 套核心单测及双 Web 真实输入交互验证，已获用户验收通过（见 `docs/reports/PRISM-S2.3.3-report.md`）。
+- S2.3.4（五张卡牌飞出、排列及完整拆封流程衔接）：COMPLETED（待验收） — 已完成 `CardFanLayout`/`CardOrbitMotion`/`CardSpreadController`/`CardSpreadInteractionController`、`CardSpreadView`/`PackOpeningController` 与独立 `PackOpening.scene`（封包撕裂→5 卡错峰弹出→实时袋口清出判定→`1.22s` 螺旋入轨→桌面宽扇/紧排与移动 2-1-2 扇形→悬停/点击/滑动揭晓/`一键翻开`/唯一放大退避/`再开一包`闭环及 3 组固定测试牌组）、S2.3.3 `setFiveCardStress` 竞态修复与共享纹理引用计数/有界缓存、全量 12 套核心单测及双 Web 构建与实机 15 组/Soak 验证（见 `docs/reports/PRISM-S2.3.4-report.md`）。
+- S2.4–S2.x：待 S2.3.4 验收通过后依次推进 Ribbon 与粒子组合及音频输入。
 - S3：纯 TS 抽卡、保底、收藏、弹簧和几何完整集成；以原源码和可控随机源覆盖边界。
 - S4：整合主玩法闭环和 UI。
 - S5：平台、真机和性能验证。

@@ -469,12 +469,138 @@ function drawPlaqueAndStamp(
  * Generates layered Canvas 2D textures for cards plus cached shared back & glitter textures.
  */
 export class CardPrintBuilder {
+    private static sharedScopeRefCount = 0;
     private static sharedBackTex: Texture2D | null = null;
     private static sharedBackBaseTex: Texture2D | null = null;
     private static sharedBackCrestTex: Texture2D | null = null;
     private static sharedGlitterTex: Texture2D | null = null;
     private static sharedEyeTex: Texture2D | null = null;
     private static sharedMouthTex: Texture2D | null = null;
+
+    // Bounded shared card-print texture caches (immutable once baked; keyed by card/variant)
+    private static readonly MAX_PRINT_CACHE_ENTRIES = 48;
+    private static readonly cachedFrontBase = new Map<string, Texture2D>();
+    private static readonly cachedFrontPlaque = new Map<string, Texture2D>();
+    private static readonly cachedFrontFallback = new Map<string, Texture2D>();
+    private static readonly cachedSideEdge = new Map<string, Texture2D>();
+    private static readonly cachedCharBody = new Map<string, Texture2D>();
+    private static readonly cachedCharJoy = new Map<string, Texture2D>();
+    private static readonly cachedCharComposite = new Map<string, Texture2D>();
+
+    /** Acquires one owner reference on shared card textures (`PackOpeningController` / `CardPrototypeController`). */
+    public static acquireSharedScope(): void {
+        this.sharedScopeRefCount++;
+    }
+
+    /** Releases one owner reference and destroys cached shared textures only when the active count reaches 0. */
+    public static releaseSharedScope(): void {
+        if (this.sharedScopeRefCount > 0) {
+            this.sharedScopeRefCount--;
+        }
+        if (this.sharedScopeRefCount === 0) {
+            this.releaseSharedTextures();
+        }
+    }
+
+    public static getSharedScopeRefCount(): number {
+        return this.sharedScopeRefCount;
+    }
+
+    private static getOrBuildCached(
+        cache: Map<string, Texture2D>,
+        key: string,
+        builder: () => Texture2D,
+    ): Texture2D {
+        const existing = cache.get(key);
+        if (existing && existing.isValid) {
+            return existing;
+        }
+        if (existing) {
+            cache.delete(key);
+        }
+        const tex = builder();
+        if (cache.size >= this.MAX_PRINT_CACHE_ENTRIES) {
+            const oldestKey = cache.keys().next().value;
+            if (oldestKey !== undefined) {
+                const evicted = cache.get(oldestKey);
+                cache.delete(oldestKey);
+                if (evicted && evicted.isValid) {
+                    evicted.destroy();
+                }
+            }
+        }
+        cache.set(key, tex);
+        return tex;
+    }
+
+    public static getCachedFrontBaseTexture(card: CardDefinition): Texture2D {
+        return this.getOrBuildCached(this.cachedFrontBase, card.id, () => this.buildFrontBaseTexture(card));
+    }
+
+    public static getCachedPlaqueTexture(card: CardDefinition, variant: CardFoilVariant): Texture2D {
+        return this.getOrBuildCached(
+            this.cachedFrontPlaque,
+            `${card.id}:${variant}`,
+            () => this.buildFrontPlaqueTexture(card, variant),
+        );
+    }
+
+    public static getCachedCompositeFrontFallbackTexture(card: CardDefinition, variant: CardFoilVariant): Texture2D {
+        return this.getOrBuildCached(
+            this.cachedFrontFallback,
+            `${card.id}:${variant}`,
+            () => this.buildCompositeFrontFallbackTexture(card, variant),
+        );
+    }
+
+    public static getCachedSideTexture(edgeHex: string): Texture2D {
+        return this.getOrBuildCached(
+            this.cachedSideEdge,
+            edgeHex.toLowerCase(),
+            () => this.buildSideEdgeTexture(edgeHex),
+        );
+    }
+
+    public static getCachedCharBodyTexture(card: CardDefinition, bodyTexture: Texture2D): Texture2D {
+        const texKey = bodyTexture.uuid || bodyTexture.name || card.character.resourcePath;
+        return this.getOrBuildCached(
+            this.cachedCharBody,
+            `${card.id}:${texKey}`,
+            () => this.buildCharacterBodyTexture(bodyTexture),
+        );
+    }
+
+    public static getCachedCharJoyTexture(card: CardDefinition): Texture2D {
+        return this.getOrBuildCached(
+            this.cachedCharJoy,
+            card.id,
+            () => this.buildCharacterJoyTexture(card),
+        );
+    }
+
+    public static getCachedCompositeCharacterTexture(card: CardDefinition, bodyTexture: Texture2D): Texture2D {
+        const texKey = bodyTexture.uuid || bodyTexture.name || card.character.resourcePath;
+        return this.getOrBuildCached(
+            this.cachedCharComposite,
+            `${card.id}:${texKey}`,
+            () => this.buildCharacterTexture(card, bodyTexture),
+        );
+    }
+
+    public static getCachedPrintStats(): { uniqueTextures: number; scopeRefCount: number } {
+        const uniqueTextures =
+            this.cachedFrontBase.size +
+            this.cachedFrontPlaque.size +
+            this.cachedFrontFallback.size +
+            this.cachedSideEdge.size +
+            this.cachedCharBody.size +
+            this.cachedCharJoy.size +
+            this.cachedCharComposite.size;
+        return {
+            uniqueTextures,
+            scopeRefCount: this.sharedScopeRefCount,
+        };
+    }
 
     /** Shared cached 1024x1434 collector card back (`styles.css:1103-1175`). */
     public static getSharedBackTexture(): Texture2D {
@@ -605,7 +731,7 @@ export class CardPrintBuilder {
         return this.sharedMouthTex;
     }
 
-    /** Explicit shared texture cleanup for stage shutdown. Never called from individual CardView instances. */
+    /** Explicit shared texture cleanup for stage shutdown. Prefer `releaseSharedScope()` when multiple views share scope. */
     public static releaseSharedTextures(): void {
         const list = [
             this.sharedBackTex,
@@ -626,6 +752,24 @@ export class CardPrintBuilder {
         this.sharedGlitterTex = null;
         this.sharedEyeTex = null;
         this.sharedMouthTex = null;
+
+        const maps = [
+            this.cachedFrontBase,
+            this.cachedFrontPlaque,
+            this.cachedFrontFallback,
+            this.cachedSideEdge,
+            this.cachedCharBody,
+            this.cachedCharJoy,
+            this.cachedCharComposite,
+        ];
+        for (const map of maps) {
+            map.forEach((tex) => {
+                if (tex && tex.isValid) {
+                    tex.destroy();
+                }
+            });
+            map.clear();
+        }
     }
 
     /**

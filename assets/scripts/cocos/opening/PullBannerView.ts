@@ -30,9 +30,9 @@ export class PullBannerView {
     private visible = false;
     private destroyed = false;
 
-    constructor(uiParent: Node) {
+    constructor(uiParent: Node, uiLayer: number = Layers.Enum.UI_2D) {
         this.node = new Node('PullBannerPill');
-        this.node.layer = Layers.Enum.UI_2D;
+        this.node.layer = uiLayer;
         this.node.parent = uiParent;
         this.uiTransform = this.node.addComponent(UITransform);
         this.uiTransform.setContentSize(this.lastPillWidth, this.pillHeight);
@@ -42,7 +42,7 @@ export class PullBannerView {
         this.bg = this.node.addComponent(Graphics);
 
         const kickerNode = new Node('BannerKicker');
-        kickerNode.layer = Layers.Enum.UI_2D;
+        kickerNode.layer = uiLayer;
         kickerNode.parent = this.node;
         kickerNode.setPosition(0, 12, 0);
         kickerNode.addComponent(UITransform).setContentSize(360, 18);
@@ -56,7 +56,7 @@ export class PullBannerView {
         this.kickerLabel.string = '';
 
         const titleNode = new Node('BannerTitle');
-        titleNode.layer = Layers.Enum.UI_2D;
+        titleNode.layer = uiLayer;
         titleNode.parent = this.node;
         titleNode.setPosition(0, -8, 0);
         titleNode.addComponent(UITransform).setContentSize(380, 24);

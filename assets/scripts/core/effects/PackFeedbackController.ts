@@ -9,7 +9,7 @@
  */
 
 import { type CardRarity, RARITY_META } from '../card/CardData';
-import type { OpeningStageState, PackOpeningData, TestDeckId } from '../card/CardSpreadController';
+import type { OpeningStageState, PackOpeningData } from '../card/CardSpreadController';
 
 export const SHAKE_PEEK_COOLDOWN_SEC = 0.32;
 export const PEEK_AURA_DURATION_SEC = 1.35;
@@ -114,14 +114,6 @@ export interface ShakePeekResult {
     sparkPoints: ShakePeekLocalSparkPoint[];
 }
 
-export interface LuckToggleDecision {
-    luckArmed: boolean;
-    action: 'awaken-sealed' | 'restore-sealed' | 'deferred';
-    nextDeckId: TestDeckId;
-    shouldAwakenAnimation: boolean;
-    shouldShakePeek: boolean;
-}
-
 export interface PackAuraFrame {
     visible: boolean;
     active: boolean;
@@ -139,9 +131,6 @@ const DEFAULT_PEEK_AURA_CSS = 'rgba(255, 196, 56, 0.58)';
 export class PackFeedbackController {
     private readonly rng: () => number;
 
-    private selectedBaseDeckId: TestDeckId = 'mixed';
-    private luckArmed = false;
-
     private clockSec = 0;
     private lastShakeAtSec = -10;
     private peekAuraUntilSec = -10;
@@ -155,37 +144,11 @@ export class PackFeedbackController {
     private pointerShakeEnergy = 0;
 
     private peekCount = 0;
-    private awakenCount = 0;
     private lastPeekLabel = '';
     private lastHintText = '';
 
     constructor(rng: () => number = Math.random) {
         this.rng = rng;
-    }
-
-    public getSelectedBaseDeckId(): TestDeckId {
-        return this.selectedBaseDeckId;
-    }
-
-    public setSelectedBaseDeckId(deckId: TestDeckId): void {
-        this.selectedBaseDeckId = deckId;
-    }
-
-    public isLuckArmed(): boolean {
-        return this.luckArmed;
-    }
-
-    /** Returns the deck that should be active when entering a fresh pack (`enterFreshPack`). */
-    public getDeckIdForFreshPack(): TestDeckId {
-        return this.luckArmed ? 'all-high-rarity' : this.selectedBaseDeckId;
-    }
-
-    public getEffectiveSealedDeckId(): TestDeckId {
-        return this.luckArmed ? 'all-high-rarity' : this.selectedBaseDeckId;
-    }
-
-    public getLuckLabel(): string {
-        return this.luckArmed ? '欧皇已装填' : '欧皇待命';
     }
 
     public getCooldownRemainingSec(): number {
@@ -200,10 +163,6 @@ export class PackFeedbackController {
         return this.peekCount;
     }
 
-    public getAwakenCount(): number {
-        return this.awakenCount;
-    }
-
     public getLastPeekLabel(): string {
         return this.lastPeekLabel;
     }
@@ -212,7 +171,7 @@ export class PackFeedbackController {
         return this.lastHintText;
     }
 
-    /** Resets transient pack-level aura/pointer-energy timers while intentionally keeping `luckArmed` & `selectedBaseDeckId`. */
+    /** Resets transient pack-level aura/pointer-energy timers for a new pack session. */
     public resetForNewPack(clearCooldown = false): void {
         this.peekAuraUntilSec = -10;
         this.peekOpacityBlend = 0;
@@ -235,52 +194,6 @@ export class PackFeedbackController {
         this.godBreatheElapsedSec = 0;
         this.prevGodMode = false;
         this.pointerShakeEnergy = 0;
-    }
-
-    /** Consumes `luckArmed` on pack burst (`main.js:1732`). */
-    public consumeLuckOnBurst(): boolean {
-        const wasArmed = this.luckArmed;
-        this.luckArmed = false;
-        this.clearPeekAuraOnBurst();
-        return wasArmed;
-    }
-
-    /**
-     * Toggles `luckArmed` matching `main.js:1579-1614`:
-     * - When `(idle || enter) && tearTargetProgress === 0`: switches sealed pack immediately;
-     *   if armed, awakens with 360° spin + twin rings + sparks + `shakePackPeek()`.
-     * - When tearing or `open`/`spread`: defers to next pack (`Play Again`).
-     */
-    public toggleLuckArmed(stageState: OpeningStageState, tearTargetProgress: number): LuckToggleDecision {
-        this.luckArmed = !this.luckArmed;
-
-        if ((stageState === 'idle' || stageState === 'enter') && tearTargetProgress === 0) {
-            if (this.luckArmed) {
-                this.awakenCount++;
-                return {
-                    luckArmed: true,
-                    action: 'awaken-sealed',
-                    nextDeckId: 'all-high-rarity',
-                    shouldAwakenAnimation: true,
-                    shouldShakePeek: true,
-                };
-            }
-            return {
-                luckArmed: false,
-                action: 'restore-sealed',
-                nextDeckId: this.selectedBaseDeckId,
-                shouldAwakenAnimation: false,
-                shouldShakePeek: false,
-            };
-        }
-
-        return {
-            luckArmed: this.luckArmed,
-            action: 'deferred',
-            nextDeckId: this.luckArmed ? 'all-high-rarity' : this.selectedBaseDeckId,
-            shouldAwakenAnimation: false,
-            shouldShakePeek: false,
-        };
     }
 
     /**
@@ -355,6 +268,11 @@ export class PackFeedbackController {
     /**
      * Tracks pointer horizontal speed and triggers Shake-Pack Peek automatically when shaken rapidly
      * (`main.js:1914-1930`): `vx > 34`, cumulative `energy > 290`.
+     *
+     * Gating (S4.1 COMP-06): automatic pointer shake requires `stageState === 'idle'`,
+     * `!isDragging`, `tearTargetProgress === 0`, `!modalOpen`, and `!blockedByUiOrPointer`.
+     * Any blocked sample clears `prevPointerClientX` and `pointerShakeEnergy` so traversing HUD
+     * or dragging never leaks hidden shake energy.
      */
     public samplePointerMove(
         clientX: number,
@@ -364,8 +282,20 @@ export class PackFeedbackController {
         deck: PackOpeningData,
         reducedMotion: boolean,
         modalOpen = false,
+        blockedByUiOrPointer = false,
     ): ShakePeekResult | null {
         if (!Number.isFinite(clientX)) return null;
+        if (
+            stageState !== 'idle' ||
+            isDragging ||
+            tearTargetProgress > 0 ||
+            modalOpen ||
+            blockedByUiOrPointer
+        ) {
+            this.prevPointerClientX = null;
+            this.pointerShakeEnergy = 0;
+            return null;
+        }
         if (this.prevPointerClientX === null) {
             this.prevPointerClientX = clientX;
             return null;
@@ -373,13 +303,11 @@ export class PackFeedbackController {
         const vx = Math.abs(clientX - this.prevPointerClientX);
         this.prevPointerClientX = clientX;
 
-        if ((stageState === 'idle' || stageState === 'enter') && !isDragging && tearTargetProgress === 0 && !modalOpen) {
-            if (vx > POINTER_SHAKE_VX_THRESHOLD) {
-                this.pointerShakeEnergy += vx;
-                if (this.pointerShakeEnergy > POINTER_SHAKE_ENERGY_THRESHOLD) {
-                    this.pointerShakeEnergy = 0;
-                    return this.triggerShakePeek(stageState, tearTargetProgress, deck, 'pointer', reducedMotion);
-                }
+        if (vx > POINTER_SHAKE_VX_THRESHOLD) {
+            this.pointerShakeEnergy += vx;
+            if (this.pointerShakeEnergy > POINTER_SHAKE_ENERGY_THRESHOLD) {
+                this.pointerShakeEnergy = 0;
+                return this.triggerShakePeek(stageState, tearTargetProgress, deck, 'pointer', reducedMotion);
             }
         }
         return null;

@@ -30,6 +30,38 @@ import {
 const MUTE_STORAGE_KEY = 'smkt-pack-muted';
 const MAX_ACTIVE_VOICES = 48;
 
+export interface AudioMuteStorageAdapter {
+    getMuted(): boolean;
+    setMuted(muted: boolean): void;
+}
+
+export interface ProceduralAudioOptions {
+    enabled?: boolean;
+    initialMuted?: boolean;
+    masterVolume?: number;
+    storage?: AudioMuteStorageAdapter | null;
+}
+
+/** Explicit opt-in storage adapter for Demo mode; production component defaults to in-memory only. */
+export function createCocosMuteStorageAdapter(key = MUTE_STORAGE_KEY): AudioMuteStorageAdapter {
+    return {
+        getMuted(): boolean {
+            try {
+                return sys?.localStorage?.getItem?.(key) === '1';
+            } catch {
+                return false;
+            }
+        },
+        setMuted(muted: boolean): void {
+            try {
+                sys?.localStorage?.setItem?.(key, muted ? '1' : '0');
+            } catch {
+                // ignore storage errors
+            }
+        },
+    };
+}
+
 interface FilteredNoiseOptions {
     at?: number;
     buffer?: AudioBuffer | null;
@@ -86,10 +118,12 @@ export class ProceduralAudioManager implements ProceduralAudioInterface {
     private ripSendGain: GainNode | null = null;
 
     private supported = true;
+    private enabled = true;
     private destroyed = false;
     private muted = false;
     private masterVolume = DEFAULT_MASTER_VOLUME;
     private currentRip = 0;
+    private readonly storage: AudioMuteStorageAdapter | null;
 
     private contextCreateCount = 0;
     private activeVoiceCount = 0;
@@ -98,18 +132,41 @@ export class ProceduralAudioManager implements ProceduralAudioInterface {
     private totalCalls = 0;
     private readonly callCounts: Record<SfxEventName, number> = createEmptySfxCallCounts();
     private readonly activeCleanups = new Set<() => void>();
+    private readonly activeStopHandles = new Set<() => void>();
 
-    constructor() {
+    constructor(options: ProceduralAudioOptions = {}) {
         this.supported = this.detectWebAudioConstructor() !== null;
-        this.muted = this.readMutedFromStorage();
+        this.enabled = options.enabled ?? true;
+        this.storage = options.storage ?? null;
+        this.masterVolume = clampAudio(options.masterVolume ?? DEFAULT_MASTER_VOLUME, 0, 1);
+        this.muted =
+            options.initialMuted !== undefined
+                ? Boolean(options.initialMuted)
+                : (this.storage?.getMuted() ?? false);
+    }
+
+    public setEnabled(enabled: boolean): void {
+        this.enabled = Boolean(enabled);
+        if (!this.enabled) {
+            this.stopActiveVoices();
+        }
+    }
+
+    public isEnabled(): boolean {
+        return this.enabled;
     }
 
     public unlock(): void {
-        if (this.destroyed || !this.supported) return;
+        if (this.destroyed || !this.enabled || !this.supported) return;
 
         if (this.ctx) {
             if (this.ctx.state === 'suspended') {
-                this.ctx.resume().catch(() => {});
+                this.ctx
+                    .resume()
+                    .then(() => {
+                        this.syncRipAfterResume();
+                    })
+                    .catch(() => {});
             }
             return;
         }
@@ -126,7 +183,12 @@ export class ProceduralAudioManager implements ProceduralAudioInterface {
             this.contextCreateCount++;
 
             if (ctx.state === 'suspended') {
-                ctx.resume().catch(() => {});
+                ctx
+                    .resume()
+                    .then(() => {
+                        this.syncRipAfterResume();
+                    })
+                    .catch(() => {});
             }
 
             const sr = ctx.sampleRate;
@@ -205,7 +267,7 @@ export class ProceduralAudioManager implements ProceduralAudioInterface {
 
     public setMuted(muted: boolean): void {
         this.muted = Boolean(muted);
-        this.writeMutedToStorage(this.muted);
+        this.storage?.setMuted(this.muted);
         if (this.ctx && this.master && this.ctx.state !== 'closed') {
             this.master.gain.setTargetAtTime(this.muted ? 0 : this.masterVolume, this.now(), 0.015);
         }
@@ -555,22 +617,58 @@ export class ProceduralAudioManager implements ProceduralAudioInterface {
         };
     }
 
-    public destroy(): void {
-        if (this.destroyed) return;
-        this.destroyed = true;
+    public stopActiveVoices(): void {
         this.currentRip = 0;
-
+        if (this.ctx && this.ripGain && this.ctx.state !== 'closed') {
+            const t = this.now();
+            try {
+                this.ripGain.gain.cancelScheduledValues(t);
+                this.ripGain.gain.setValueAtTime(0, t);
+            } catch {
+                // ignore closed/invalid param errors
+            }
+        }
+        for (const stopFn of Array.from(this.activeStopHandles)) {
+            stopFn();
+        }
+        this.activeStopHandles.clear();
         for (const cleanup of Array.from(this.activeCleanups)) {
             cleanup();
         }
         this.activeCleanups.clear();
+    }
+
+    public destroy(): void {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        this.stopActiveVoices();
         this.teardownGraphOnly();
     }
 
     /* ---------- Internal Graph & Synthesis Helpers ---------- */
 
     private canPlay(): boolean {
-        return !this.destroyed && this.supported && this.ctx !== null && this.master !== null && this.ctx.state !== 'closed';
+        return (
+            !this.destroyed &&
+            this.enabled &&
+            this.supported &&
+            this.ctx !== null &&
+            this.master !== null &&
+            this.ctx.state === 'running'
+        );
+    }
+
+    private syncRipAfterResume(): void {
+        if (!this.canPlay() || !this.ripGain || !this.ripBand || !this.ripSource) return;
+        const t = this.now();
+        if (this.currentRip <= 0) {
+            this.ripGain.gain.setTargetAtTime(0, t, 0.02);
+            return;
+        }
+        const params = computeRipParams(this.currentRip);
+        this.ripGain.gain.setTargetAtTime(params.gain, t, 0.015);
+        this.ripBand.frequency.setTargetAtTime(params.bandFreqHz, t, 0.02);
+        this.ripSource.playbackRate.setTargetAtTime(params.playbackRate, t, 0.02);
     }
 
     private now(): number {
@@ -600,7 +698,10 @@ export class ProceduralAudioManager implements ProceduralAudioInterface {
         param.exponentialRampToValueAtTime(0.0001, start + duration);
     }
 
-    private acquireVoiceCleanup(nodesToDisconnect: AudioNode[]): (() => void) | null {
+    private acquireVoiceCleanup(
+        nodesToDisconnect: AudioNode[],
+        stopNodes: AudioScheduledSourceNode[] = [],
+    ): (() => void) | null {
         if (this.activeVoiceCount >= MAX_ACTIVE_VOICES) {
             this.droppedVoiceCount++;
             return null;
@@ -611,10 +712,22 @@ export class ProceduralAudioManager implements ProceduralAudioInterface {
         }
 
         let cleaned = false;
+        let cleanupRef: () => void = () => {};
+        const stopHandle = () => {
+            for (let i = 0; i < stopNodes.length; i++) {
+                try {
+                    stopNodes[i].stop();
+                } catch {
+                    // ignore already-stopped nodes
+                }
+            }
+            cleanupRef();
+        };
         const cleanup = () => {
             if (cleaned) return;
             cleaned = true;
             this.activeCleanups.delete(cleanup);
+            this.activeStopHandles.delete(stopHandle);
             for (let i = 0; i < nodesToDisconnect.length; i++) {
                 try {
                     nodesToDisconnect[i].disconnect();
@@ -624,7 +737,9 @@ export class ProceduralAudioManager implements ProceduralAudioInterface {
             }
             this.activeVoiceCount = Math.max(0, this.activeVoiceCount - 1);
         };
+        cleanupRef = cleanup;
         this.activeCleanups.add(cleanup);
+        this.activeStopHandles.add(stopHandle);
         return cleanup;
     }
 
@@ -652,7 +767,7 @@ export class ProceduralAudioManager implements ProceduralAudioInterface {
         const panner = this.ctx.createStereoPanner();
         const disconnectList: AudioNode[] = [src, filter, g, panner];
 
-        const cleanup = this.acquireVoiceCleanup(disconnectList);
+        const cleanup = this.acquireVoiceCleanup(disconnectList, [src]);
         if (!cleanup) {
             return;
         }
@@ -705,6 +820,7 @@ export class ProceduralAudioManager implements ProceduralAudioInterface {
         const disconnectList: AudioNode[] = [osc, g, panner];
 
         let lfo: OscillatorNode | null = null;
+        const stopNodes: AudioScheduledSourceNode[] = [osc];
         if (vibrato > 0) {
             lfo = this.ctx.createOscillator();
             const lfoGain = this.ctx.createGain();
@@ -713,9 +829,10 @@ export class ProceduralAudioManager implements ProceduralAudioInterface {
             lfo.connect(lfoGain);
             lfoGain.connect(osc.frequency);
             disconnectList.push(lfo, lfoGain);
+            stopNodes.push(lfo);
         }
 
-        const cleanup = this.acquireVoiceCleanup(disconnectList);
+        const cleanup = this.acquireVoiceCleanup(disconnectList, stopNodes);
         if (!cleanup) {
             return;
         }
@@ -757,7 +874,8 @@ export class ProceduralAudioManager implements ProceduralAudioInterface {
         const g = this.ctx.createGain();
         const panner = this.ctx.createStereoPanner();
         const disconnectList: AudioNode[] = [g, panner];
-        const cleanup = this.acquireVoiceCleanup(disconnectList);
+        const stopNodes: AudioScheduledSourceNode[] = [];
+        const cleanup = this.acquireVoiceCleanup(disconnectList, stopNodes);
         if (!cleanup) {
             return;
         }
@@ -774,6 +892,7 @@ export class ProceduralAudioManager implements ProceduralAudioInterface {
             const og = this.ctx.createGain();
             const life = Math.max(0.03, dur * decayRatio);
             disconnectList.push(osc, og);
+            stopNodes.push(osc);
 
             osc.frequency.value = freq * harmonic;
             this.applyEnvelope(og.gain, at, amp, 0.002, life);
@@ -849,21 +968,5 @@ export class ProceduralAudioManager implements ProceduralAudioInterface {
             webkitAudioContext?: typeof AudioContext;
         };
         return win.AudioContext ?? win.webkitAudioContext ?? null;
-    }
-
-    private readMutedFromStorage(): boolean {
-        try {
-            return sys?.localStorage?.getItem?.(MUTE_STORAGE_KEY) === '1';
-        } catch {
-            return false;
-        }
-    }
-
-    private writeMutedToStorage(muted: boolean): void {
-        try {
-            sys?.localStorage?.setItem?.(MUTE_STORAGE_KEY, muted ? '1' : '0');
-        } catch {
-            // ignore storage errors
-        }
     }
 }

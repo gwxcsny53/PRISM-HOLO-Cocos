@@ -28,6 +28,7 @@ import {
 } from '../../core/card/CardHoloData';
 import type { CardMotionFrame } from '../../core/card/CardMotionController';
 import type { RawMeshData } from '../../core/pack/PackGeometry';
+import { setLayerRecursive } from '../opening/OpeningLayerUtils';
 import { CardPrintBuilder, type PrintTextureLease } from './CardPrintBuilder';
 
 function createCocosMeshFromRaw(raw: RawMeshData): Mesh {
@@ -51,6 +52,7 @@ export interface CardViewAssets {
     fullArtTexture?: Texture2D | null;
     /** When true, bind reference-counted cached textures from CardPrintBuilder. */
     useSharedPrintCache?: boolean;
+    renderLayer?: number;
 }
 
 export interface CardResourceStats {
@@ -333,6 +335,9 @@ export class CardView {
         this.charNode.active = !isFullArtCard(card);
 
         this.syncHoloUniforms(true);
+        if (assets.renderLayer !== undefined) {
+            setLayerRecursive(this.root, assets.renderLayer);
+        }
     }
 
     /** Switches displayed card definition in-place without allocating new meshes or materials. */

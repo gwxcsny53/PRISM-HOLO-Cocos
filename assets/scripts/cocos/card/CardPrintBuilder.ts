@@ -1,5 +1,10 @@
 import { ImageAsset, Texture2D } from 'cc';
 import {
+    computeCardFrontConfigHash,
+    computeCardRigSignature,
+    fnv1aHex,
+} from '../../core/card/CardCatalog';
+import {
     CARD_BACK_COPY,
     CARD_BACK_GRADIENT,
     type CardDefinition,
@@ -69,50 +74,6 @@ function getTextureRuntimeId(tex: Texture2D | null | undefined): number {
         runtimeTextureIds.set(tex, id);
     }
     return id;
-}
-
-function fnv1aHex(input: string): string {
-    let hash = 2166136261;
-    for (let i = 0; i < input.length; i++) {
-        hash ^= input.charCodeAt(i);
-        hash = Math.imul(hash, 16777619);
-    }
-    return (hash >>> 0).toString(16);
-}
-
-function computeCardFrontConfigHash(card: CardDefinition): string {
-    const parts = [
-        card.serial,
-        card.name,
-        card.tag,
-        card.trait,
-        card.rarity,
-        card.edgeColor,
-        card.textColor,
-        card.frameBg,
-        card.plaqueBg,
-        card.windowBg,
-        card.hasGoldInnerFrame ? '1' : '0',
-        card.fullArtImage ?? '',
-        card.fullArtResourcePath ?? '',
-        String(card.windowLayers?.length ?? 0),
-    ];
-    return fnv1aHex(parts.join('|'));
-}
-
-function computeCardRigSignature(card: CardDefinition): string {
-    const r = card.character;
-    if (!isCharacterRigActive(card)) {
-        return `unrigged:${r.image}:${r.resourcePath}`;
-    }
-    return [
-        'rigged',
-        r.image,
-        r.resourcePath,
-        `${r.eyeLeft!.x},${r.eyeLeft!.y},${r.eyeLeft!.size}`,
-        `${r.eyeRight!.x},${r.eyeRight!.y},${r.eyeRight!.size}`,
-        `${r.mouth!.x},${r.mouth!.y},${r.mouth!.width}`,
-    ].join('|');
 }
 
 function createCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {

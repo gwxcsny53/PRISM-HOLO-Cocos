@@ -4,6 +4,7 @@ import { isLocalCardPointHit } from '../../core/card/CardInteractionController';
 import type { CardSpreadItem, PackOpeningData } from '../../core/card/CardSpreadController';
 import { CardPrintBuilder, type PrintCacheSummaryStats } from '../card/CardPrintBuilder';
 import { CardView, type CardResourceStats } from '../card/CardView';
+import { setLayerRecursive } from './OpeningLayerUtils';
 
 export interface CardSpreadViewAssets {
     baseEffect: EffectAsset;
@@ -13,6 +14,8 @@ export interface CardSpreadViewAssets {
     auraEffect?: EffectAsset | null;
     fallbackCharTexture: Texture2D;
     preloadedCharTextures?: Map<string, Texture2D>;
+    renderLayer?: number;
+    deferInitialLoad?: boolean;
 }
 
 export interface ProjectedCardScreenRect {
@@ -63,6 +66,7 @@ export class CardSpreadView {
     private readonly fullArtTexCache = new Map<string, Texture2D>();
     private readonly inflightTexLoads = new Map<string, Array<(tex: Texture2D | null) => void>>();
     private readonly fallbackCharTex: Texture2D;
+    private readonly renderLayer?: number;
     private deckLoadToken = 0;
     private destroyed = false;
 
@@ -78,6 +82,10 @@ export class CardSpreadView {
         this.root = new Node('CardSpreadRoot');
         this.root.parent = parent;
         this.fallbackCharTex = assets.fallbackCharTexture;
+        this.renderLayer = assets.renderLayer;
+        if (this.renderLayer !== undefined) {
+            this.root.layer = this.renderLayer;
+        }
 
         if (assets.preloadedCharTextures) {
             assets.preloadedCharTextures.forEach((tex, key) => {
@@ -99,6 +107,7 @@ export class CardSpreadView {
                 auraEffect: assets.auraEffect,
                 characterBodyTexture: charTex,
                 useSharedPrintCache: true,
+                renderLayer: this.renderLayer,
             });
             cv.setFoilVariant(entry.foilVariant);
             cv.root.name = `SpreadCardSlot_${i}`;
@@ -106,7 +115,40 @@ export class CardSpreadView {
             this.cardViews.push(cv);
         }
 
-        this.applyDeck(deck);
+        if (!assets.deferInitialLoad) {
+            this.applyDeck(deck);
+        }
+    }
+
+    /**
+     * Synchronously binds pre-loaded textures onto the 5 pooled `CardView` slots
+     * without issuing hidden background `resources.load` requests.
+     */
+    public applyDeckPrepared(
+        deck: PackOpeningData,
+        charTextures: ReadonlyMap<string, Texture2D>,
+        fullArtTextures: ReadonlyMap<string, Texture2D>,
+    ): void {
+        if (this.destroyed) return;
+        this.deckLoadToken++;
+        const count = Math.min(this.cardViews.length, deck.entries.length);
+        for (let i = 0; i < count; i++) {
+            const entry = deck.entries[i];
+            const cv = this.cardViews[i];
+            const charPath = entry.cardDefinition.character.resourcePath;
+            const charTex = (charPath ? charTextures.get(charPath) : undefined) ?? this.fallbackCharTex;
+            const fullArtPath = resolveFullArtResourcePath(entry.cardDefinition);
+            const fullArtTex = fullArtPath ? fullArtTextures.get(fullArtPath) ?? null : null;
+            cv.setCard(
+                entry.cardDefinition,
+                charTex && charTex.isValid ? charTex : this.fallbackCharTex,
+                entry.foilVariant,
+                fullArtTex && fullArtTex.isValid ? fullArtTex : null,
+            );
+            if (this.renderLayer !== undefined) {
+                setLayerRecursive(cv.root, this.renderLayer);
+            }
+        }
     }
 
     public applyDeck(deck: PackOpeningData): void {

@@ -14,6 +14,7 @@ import {
     type RadialGradientSpec,
     type StarfieldPatternSpec,
     type WindowLayerSpec,
+    isCharacterRigActive,
     isFullArtCard,
 } from './CardData';
 
@@ -398,4 +399,85 @@ export function assertValidCardCatalog(pool: readonly CardDefinition[] = CARD_PO
     if (!result.valid) {
         throw new Error(`Card catalog validation failed:\n${result.errors.join('\n')}`);
     }
+}
+
+export function fnv1aHex(input: string): string {
+    let hash = 2166136261;
+    for (let i = 0; i < input.length; i++) {
+        hash ^= input.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    return (hash >>> 0).toString(16);
+}
+
+function serializeStops(stops: readonly { offset: number; color: string }[]): string {
+    return stops.map((s) => `${s.offset}:${s.color}`).join(',');
+}
+
+function serializeLinear(g: LinearGradientSpec): string {
+    return `${g.angleDeg}[${serializeStops(g.stops)}]`;
+}
+
+function serializeRadial(g: RadialGradientSpec): string {
+    return `${g.centerXRatio},${g.centerYRatio},${g.radiusXRatio},${g.radiusYRatio}[${serializeStops(g.stops)}]`;
+}
+
+function serializeWindowLayers(layers: readonly WindowLayerSpec[] | undefined): string {
+    if (!layers || layers.length === 0) return '';
+    return layers
+        .map((layer) => {
+            if (layer.kind === 'linear') return `L:${serializeLinear(layer.gradient)}`;
+            if (layer.kind === 'radial') return `R:${serializeRadial(layer.gradient)}`;
+            if (layer.kind === 'starfield') {
+                const p = layer.pattern;
+                return `S:${p.tileSizeRefPx},${p.offsetXRefPx},${p.offsetYRefPx},${p.dotRadiusRefPx},${p.fadeRadiusRefPx},${p.color}`;
+            }
+            const t = layer.tile;
+            return `T:${t.tileWidthRefPx},${t.tileHeightRefPx},${t.offsetXRefPx},${t.offsetYRefPx},${serializeLinear(t.gradient)}`;
+        })
+        .join(';');
+}
+
+export function computeCardFrontConfigHash(card: CardDefinition): string {
+    const parts = [
+        card.serial,
+        card.name,
+        card.tag,
+        card.trait,
+        card.rarity,
+        card.rarityMark,
+        card.rarityLabel,
+        card.edgeColor,
+        card.textColor,
+        card.frameBg,
+        card.plaqueBg,
+        card.windowBg,
+        serializeLinear(card.frameGradient),
+        serializeLinear(card.plaqueGradient),
+        serializeLinear(card.windowLinearGradient),
+        card.windowRadialLayers.map(serializeRadial).join(';'),
+        (card.windowStarPatterns ?? [])
+            .map((p) => `${p.tileSizeRefPx},${p.offsetXRefPx},${p.offsetYRefPx},${p.dotRadiusRefPx},${p.fadeRadiusRefPx},${p.color}`)
+            .join(';'),
+        serializeWindowLayers(card.windowLayers),
+        card.hasGoldInnerFrame ? '1' : '0',
+        card.fullArtImage ?? '',
+        card.fullArtResourcePath ?? '',
+    ];
+    return fnv1aHex(parts.join('|'));
+}
+
+export function computeCardRigSignature(card: CardDefinition): string {
+    const r = card.character;
+    if (!isCharacterRigActive(card)) {
+        return `unrigged:${r.image}:${r.resourcePath}`;
+    }
+    return [
+        'rigged',
+        r.image,
+        r.resourcePath,
+        `${r.eyeLeft!.x},${r.eyeLeft!.y},${r.eyeLeft!.size}`,
+        `${r.eyeRight!.x},${r.eyeRight!.y},${r.eyeRight!.size}`,
+        `${r.mouth!.x},${r.mouth!.y},${r.mouth!.width}`,
+    ].join('|');
 }

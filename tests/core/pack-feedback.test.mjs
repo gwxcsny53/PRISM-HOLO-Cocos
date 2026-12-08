@@ -3,7 +3,7 @@ import { registerHooks } from 'node:module';
 
 registerHooks({
     resolve(specifier, context, nextResolve) {
-        if ((specifier.startsWith('./') || specifier.startsWith('../')) && !specifier.endsWith('.ts') && context.parentURL?.includes('/assets/scripts/core/')) {
+        if ((specifier.startsWith('./') || specifier.startsWith('../')) && !specifier.endsWith('.ts') && context.parentURL?.includes('/assets/scripts/')) {
             return nextResolve(`${specifier}.ts`, context);
         }
         return nextResolve(specifier, context);
@@ -11,7 +11,9 @@ registerHooks({
 });
 
 const { ASTRAL_CARD, EMBER_CARD, HELIOS_CARD, MOCHI_CARD, ORBIT_CARD, RARITY_META } = await import('../../assets/scripts/core/card/CardData.ts');
-const { CardSpreadController, getFixedTestDeck } = await import('../../assets/scripts/core/card/CardSpreadController.ts');
+const { CardSpreadController } = await import('../../assets/scripts/core/card/CardSpreadController.ts');
+const { getFixedTestDeck } = await import('../../assets/scripts/demo/DemoFixedDecks.ts');
+const { DemoLuckStrategy } = await import('../../assets/scripts/demo/DemoLuckStrategy.ts');
 const { OpeningParticleController } = await import('../../assets/scripts/core/effects/OpeningParticleController.ts');
 const { PackFeedbackController, computeDeckRaritySummary } = await import('../../assets/scripts/core/effects/PackFeedbackController.ts');
 const { PackMotionController } = await import('../../assets/scripts/core/pack/PackMotionController.ts');
@@ -129,17 +131,17 @@ function makeDeckWithTopRarity(cardDef, isGodPack = false) {
     assert.equal(red.scale, 1.0);
 }
 
-// 5. Luck Armed 4 scenarios + CardSpreadController.swapSealedDeck + PackMotionController 360° awaken
+// 5. DemoLuckStrategy 4 scenarios + CardSpreadController.swapSealedDeck + PackMotionController 360° awaken
 {
-    const fb = new PackFeedbackController(() => 0.2);
-    fb.setSelectedBaseDeckId('foil-variant');
+    const luck = new DemoLuckStrategy();
+    luck.setSelectedBaseDeckId('foil-variant');
     const spread = new CardSpreadController(getFixedTestDeck('foil-variant'));
     spread.setStageIdle();
     const packMotion = new PackMotionController(() => 0.2);
     packMotion.triggerIntro(false);
 
     // (a) Arm while sealed -> swap to God Pack + trigger 360° spin & peek without stage shake
-    const d1 = fb.toggleLuckArmed('enter', 0);
+    const d1 = luck.toggleLuckArmed('enter', 0);
     assert.equal(d1.action, 'awaken-sealed');
     assert.equal(d1.luckArmed, true);
     assert.equal(spread.swapSealedDeck(getFixedTestDeck(d1.nextDeckId)), true);
@@ -153,7 +155,7 @@ function makeDeckWithTopRarity(cardDef, isGodPack = false) {
     assert.ok(packMotion.packPose.y.v > 1, 'triggerLuckAwakening must impart upward Cocos velocity impulse');
 
     // (b) Unarm while still sealed -> restore selectedBaseDeckId ('foil-variant')
-    const d2 = fb.toggleLuckArmed('idle', 0);
+    const d2 = luck.toggleLuckArmed('idle', 0);
     assert.equal(d2.action, 'restore-sealed');
     assert.equal(d2.luckArmed, false);
     assert.equal(spread.swapSealedDeck(getFixedTestDeck(d2.nextDeckId)), true);
@@ -161,16 +163,16 @@ function makeDeckWithTopRarity(cardDef, isGodPack = false) {
     assert.equal(spread.getDeck().isGodPack, false);
 
     // (c) Burst consumes luckArmed
-    fb.toggleLuckArmed('idle', 0);
-    assert.equal(fb.consumeLuckOnBurst(), true);
-    assert.equal(fb.isLuckArmed(), false);
-    assert.equal(fb.getDeckIdForFreshPack(), 'foil-variant');
+    luck.toggleLuckArmed('idle', 0);
+    assert.equal(luck.consumeLuckOnBurst(), true);
+    assert.equal(luck.isLuckArmed(), false);
+    assert.equal(luck.getDeckIdForFreshPack(), 'foil-variant');
 
     // (d) Arm during 'spread' -> deferred to next pack
-    const d4 = fb.toggleLuckArmed('spread', 1);
+    const d4 = luck.toggleLuckArmed('spread', 1);
     assert.equal(d4.action, 'deferred');
     assert.equal(d4.luckArmed, true);
-    assert.equal(fb.getDeckIdForFreshPack(), 'all-high-rarity');
+    assert.equal(luck.getDeckIdForFreshPack(), 'all-high-rarity');
 }
 
 // 6. S2.4.2 Particle Tech Debt Regression (`FEEDBACK-16`)

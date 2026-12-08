@@ -5,6 +5,7 @@ import type { TearContour97, TearDirection } from '../../core/pack/TearGeometry'
 import { shouldRebuildTearSlice } from '../../core/pack/TearGeometry';
 import { buildTearStripSlice } from '../../core/pack/TearMeshBuilder';
 import type { TearSequenceFrameState } from '../../core/pack/TearSequenceController';
+import { setLayerRecursive } from '../opening/OpeningLayerUtils';
 import { DynamicPackMesh } from './DynamicPackMesh';
 
 export const MAX_TEAR_SLICES = 12;
@@ -46,6 +47,7 @@ export interface TearStripAssets {
     creaseTex: Texture2D;
     frontPrintTex: Texture2D;
     crimpRatio: number;
+    renderLayer?: number;
 }
 
 /**
@@ -137,6 +139,10 @@ export class TearStripView {
                 frontShade: 0,
                 backShade: 0,
             });
+        }
+        if (assets.renderLayer !== undefined) {
+            setLayerRecursive(this.flyAnchor, assets.renderLayer);
+            setLayerRecursive(this.stripRoot, assets.renderLayer);
         }
     }
 

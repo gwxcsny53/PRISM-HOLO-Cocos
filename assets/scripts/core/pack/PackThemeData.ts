@@ -43,6 +43,18 @@ export const PACK_BRAND: PackBrandConfig = {
     backSpec: 'AUTHENTIC MYLAR FOIL PACK · LOT 2026-S01',
 };
 
+/** Neutral presentation copy for host-integrated component mode (no unverified pull guarantees). */
+export const HOST_PACK_BRAND: PackBrandConfig = {
+    logo: 'PRISM',
+    seriesCode: 'SERIES · 01',
+    tearHint: '◀ TEAR SEAL ⟶',
+    footerLeft: 'PRISM ARCHIVE',
+    footerRight: '5 CARDS',
+    microSpec: 'METALLIZED EDITION · COLLECTIBLE PACK',
+    backHeadline: 'Archival Foil Edition\nCollectible Card Pack',
+    backSpec: 'AUTHENTIC MYLAR FOIL PACK',
+};
+
 export const PACK_THEMES: readonly PackTheme[] = [
     { name: 'COBALT', code: 'CBL-01', color: '#1e38dc', highlight: '#7ba2ff', shadow: '#081042' },
     { name: 'CRIMSON', code: 'CRM-02', color: '#cc292b', highlight: '#ff8566', shadow: '#3d070c' },

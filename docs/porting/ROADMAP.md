@@ -15,10 +15,12 @@
 - S2.4.2（撕裂火花、庆祝纸屑与冲击波粒子系统）：PASS — 已完成纯 TS 核心（`ParticleProjection`/`ParticlePresets`/`OpeningParticleController`/`ParticleBatchGeometry`：4-pt 撕裂尖端火花、`210/260/120` 袋内起升出袋及 3D 翻滚纸屑、`1~3` 环卡牌揭晓与双环拆封冲击波）、`opening-particles.effect` 解析 SDF 批量着色器与独立正交 `ParticleCamera` 3 批次渲染（`DynamicParticleMesh`/`OpeningParticleView`）、`PackOpeningController` 接入及 S2.4.1 隐藏时钟修复、全量 17 套核心单测（`TOTAL=17 FAILED=0`）与双 Web 构建/无头 Chromium 30 场景/10-Cycle Soak 验证，已获用户验收通过（见 `docs/reports/PRISM-S2.4.2-report.md`，S2.4.3 同步完成生成校验与 `emitPackBurst` 幂等技术债修复）。
 - S2.4.3（稀有度特效与舞台反馈）：PASS — 已完成纯 TS 核心（`StageImpactController`/`PullBannerController`/`PackFeedbackController`：CSS 分段贝塞尔舞台震动、31 点 `--spring-css` 出货横幅、6 档摇包验包与指针横向甩动感应、`0.32s` 冷却、`.god-mode` 呼吸光晕优先级、独立 `luckArmed` 状态机、`all-high-rarity` 全员高罕修正与 S2.4.2 粒子技术债修复）、`stage-feedback.effect` Screen 混合径向闪光与卡包光晕（`StageFeedbackView`/`PullBannerView`）、双相机震动锁步及 `cssToUi` 响应式适配、全量 20 套核心单测（`TOTAL=20 FAILED=0`）与双 Web 构建/无头 Chromium 实机验证（`VERIFY_S243_OK`，见 `docs/reports/PRISM-S2.4.3-report.md`）。
 - S2.4.4（程序化 Web Audio 音效系统）：PASS — 已完成纯 TS 音频数学与事件路由核心（`AudioSfxMath.ts` / `AudioEventTypes.ts` / `CardSpreadController.onCardHoverChanged`）、Web Audio 实时合成器与单 Context / 48 路并发声部回收（`ProceduralAudioManager.ts`）、`PackOpeningController` 全部 14 项 SFX 接入与右上角静音开关/Debug Dock 第 6 排音频控制，全量 22 套核心单测（`TOTAL=22 FAILED=0`）、双 Web 构建（`EXIT=36`）及 Chromium 实机/10 轮 Soak 验证（`VERIFY_S244_OK`），且人工听感验收已由用户确认通过，S2 整体功能验收已完成（见 `docs/reports/PRISM-S2.4.4-report.md`）。
-- S3.1（完整卡牌数据与配置体系）：COMPLETED（待人工视觉及交互验收） — 已完成 12 张完整卡池（`CARD_POOL`）与严格目录查询/校验（`CardCatalog`）、完整画窗图层（含 Voxel 晶格/Facet 斜高光/Vortex 星点）、6 张新增 MIT 角色资源与绑定、角色/整卡素材替换入口、引用计数 LRU 纹理缓存（`CardTextureCache`）、`CardPrototype` 2 页×6 卡分页预览与 `catalog-a`/`catalog-b` 扩展固定牌组，25 套核心单测（`TOTAL=25 FAILED=0`）、4 次 Creator 3.8.8 CLI 构建（`EXIT=36`）及无头 Chrome 双端/10 轮 Soak 验证（`VERIFY_S31_OK`，见 `docs/reports/PRISM-S3.1-report.md`）。
-- S3.2–S3.6：纯 TS 抽卡、保底、收藏、弹簧和几何完整集成；以原源码和可控随机源覆盖边界。
-- S4：整合主玩法闭环和 UI。
-- S5：平台、真机和性能验证。
-- S6：回归、素材替换及交接。
+- S3.1（完整卡牌数据与配置体系）：PASS（已获用户验收基线，后续集成进 S4.1） — 已完成 12 张完整卡池（`CARD_POOL`）与严格目录查询/校验（`CardCatalog`）、完整画窗图层、6 张新增 MIT 角色资源与绑定、引用计数 LRU 纹理缓存（`CardTextureCache`）与双 Web 实机验证（见 `docs/reports/PRISM-S3.1-report.md`）。
+- S4.1（可复用卡包开启表现组件抽离与宿主集成验证）：COMPLETED（待人工视觉及交互验收） — 产品定位正式收口为独立、可嵌入宿主游戏的可复用全屏模态开包表现组件（`PrismPackOpeningComponent` + `assets/prefabs/PrismPackOpening.prefab`）；核心与生产适配器零抽卡/保底/图鉴/收藏/持久化/`demo/` 依赖；交付 `OpeningHostDemo.scene` 宿主验证台、全量 28 套核心单测（`28/28` PASS）、6 组 Creator 3.8.8 CLI 构建（`EXIT=36`）、18 项无头 Chrome 宿主与组件验收场景及 10 轮/5 轮 Soak 验证（`VERIFY_S41_OK`），及 `docs/COMPONENT_QUICK_START.md`、`docs/COMPONENT_API.md`（含 S4.3 迁移清单）（见 `docs/reports/PRISM-S4.1-report.md`）。
+- 后续阶段规划（本阶段结束后停止，不自动推进）：
+  - S4.2：组件包轻量化打包/示例收口（如需）；
+  - S4.3：跨项目/第三方宿主工程组件迁移验证（依赖清单见 `docs/COMPONENT_API.md`）；
+  - S5：平台、真机和性能深度验证。
+  - S6：回归、最终素材合规与交接；Demo / 抽卡 / 图鉴保留为测试验证台，不并入组件核心。
 
-详细风险和原验收计划见原仓库 S0.3–S0.5；本任务不自动启动下一阶段。参考媒体仅本地保留，不提交含原品牌的素材。
+详细风险和原验收计划见原仓库 S0.3–S0.5；本任务在 S4.1 交付后停止，不自动启动下一阶段。参考媒体仅本地保留，不提交含原品牌的素材。

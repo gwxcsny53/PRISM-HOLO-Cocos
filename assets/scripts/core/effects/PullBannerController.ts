@@ -70,8 +70,12 @@ export class PullBannerController {
     }
 
     /** Shows God Pack banner on burst (`main.js:1740-1742`). */
-    public showGodPackBanner(): void {
-        this.show('GOD PACK TRIGGERED', '欧皇全闪包降临 · 5 张全高罕悬念卡', GOD_PACK_BANNER_DURATION_MS);
+    public showGodPackBanner(allHighRarity = true): void {
+        if (allHighRarity) {
+            this.show('GOD PACK TRIGGERED', '欧皇全闪包降临 · 5 张全高罕悬念卡', GOD_PACK_BANNER_DURATION_MS);
+        } else {
+            this.show('GOD PACK TRIGGERED', '幻彩高光卡包降临', GOD_PACK_BANNER_DURATION_MS);
+        }
     }
 
     /** Shows Ultra / Secret pull banner on card reveal (`main.js:1233-1238`). */

@@ -3,7 +3,7 @@ import { registerHooks } from 'node:module';
 
 registerHooks({
     resolve(specifier, context, nextResolve) {
-        if ((specifier.startsWith('./') || specifier.startsWith('../')) && !specifier.endsWith('.ts') && context.parentURL?.includes('/assets/scripts/core/')) {
+        if ((specifier.startsWith('./') || specifier.startsWith('../')) && !specifier.endsWith('.ts') && context.parentURL?.includes('/assets/scripts/')) {
             return nextResolve(`${specifier}.ts`, context);
         }
         return nextResolve(specifier, context);
@@ -12,7 +12,8 @@ registerHooks({
 
 const { DEFAULT_CARD_DIMENSIONS } = await import('../../assets/scripts/core/card/CardGeometry.ts');
 const { ORBIT_DURATION_SEC, SPREAD_READY_DELAY_AFTER_ORBIT_SEC, SPREAD_READY_REDUCED_DELAY_SEC } = await import('../../assets/scripts/core/card/CardOrbitMotion.ts');
-const { CardSpreadController, FIXED_TEST_DECKS, getFixedTestDeck } = await import('../../assets/scripts/core/card/CardSpreadController.ts');
+const { CardSpreadController } = await import('../../assets/scripts/core/card/CardSpreadController.ts');
+const { FIXED_TEST_DECKS, getFixedTestDeck } = await import('../../assets/scripts/demo/DemoFixedDecks.ts');
 
 const VP_DESKTOP = {
     viewportWidthCss: 1280,

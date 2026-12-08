@@ -49,7 +49,13 @@ export class OpeningParticleView {
         activeDrawCalls: 0,
     };
 
-    constructor(parent: Node, effect: EffectAsset) {
+    public readonly renderLayer: number;
+
+    constructor(parent: Node, effect: EffectAsset, opts?: { layer?: number; cameraPriority?: number }) {
+        const layer = opts?.layer ?? PARTICLE_RENDER_LAYER;
+        const priority = opts?.cameraPriority ?? 500;
+        this.renderLayer = layer;
+
         this.cameraNode = new Node('ParticleCamera');
         this.cameraNode.parent = parent;
         this.cameraNode.setPosition(0, 0, 1000);
@@ -57,15 +63,15 @@ export class OpeningParticleView {
 
         this.camera = this.cameraNode.addComponent(Camera);
         this.camera.projection = Camera.ProjectionType.ORTHO;
-        this.camera.priority = 500;
+        this.camera.priority = priority;
         this.camera.clearFlags = Camera.ClearFlag.DONT_CLEAR;
-        this.camera.visibility = PARTICLE_RENDER_LAYER;
+        this.camera.visibility = layer;
         this.camera.near = 1;
         this.camera.far = 2000;
         this.camera.orthoHeight = 360;
 
         this.rootNode = new Node('OpeningParticleRoot');
-        this.rootNode.layer = PARTICLE_RENDER_LAYER;
+        this.rootNode.layer = layer;
         this.rootNode.parent = parent;
 
         this.ringMat = new Material();
@@ -79,7 +85,7 @@ export class OpeningParticleView {
         this.ringsBatch = new DynamicParticleMesh(
             this.rootNode,
             'ShockRingsBatch',
-            PARTICLE_RENDER_LAYER,
+            layer,
             this.ringMat,
             4096,
             12288,
@@ -87,7 +93,7 @@ export class OpeningParticleView {
         this.sparksBatch = new DynamicParticleMesh(
             this.rootNode,
             'SparksBatch',
-            PARTICLE_RENDER_LAYER,
+            layer,
             this.sparkMat,
             2048,
             3072,
@@ -95,7 +101,7 @@ export class OpeningParticleView {
         this.confettiBatch = new DynamicParticleMesh(
             this.rootNode,
             'ConfettiBatch',
-            PARTICLE_RENDER_LAYER,
+            layer,
             this.confettiMat,
             2080,
             3120,

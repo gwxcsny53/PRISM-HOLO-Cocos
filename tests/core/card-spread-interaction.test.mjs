@@ -3,7 +3,7 @@ import { registerHooks } from 'node:module';
 
 registerHooks({
     resolve(specifier, context, nextResolve) {
-        if ((specifier.startsWith('./') || specifier.startsWith('../')) && !specifier.endsWith('.ts') && context.parentURL?.includes('/assets/scripts/core/')) {
+        if ((specifier.startsWith('./') || specifier.startsWith('../')) && !specifier.endsWith('.ts') && context.parentURL?.includes('/assets/scripts/')) {
             return nextResolve(`${specifier}.ts`, context);
         }
         return nextResolve(specifier, context);
@@ -12,7 +12,8 @@ registerHooks({
 
 const { DEFAULT_CARD_DIMENSIONS } = await import('../../assets/scripts/core/card/CardGeometry.ts');
 const { TOUCH_HOLD_DURATION_SEC } = await import('../../assets/scripts/core/card/CardMotionController.ts');
-const { CardSpreadController, getFixedTestDeck } = await import('../../assets/scripts/core/card/CardSpreadController.ts');
+const { CardSpreadController } = await import('../../assets/scripts/core/card/CardSpreadController.ts');
+const { getFixedTestDeck } = await import('../../assets/scripts/demo/DemoFixedDecks.ts');
 const { CardSpreadInteractionController, pickHoveredSpreadCard } = await import('../../assets/scripts/core/card/CardSpreadInteractionController.ts');
 
 const VP = {

@@ -8,7 +8,9 @@ import type { PackMotionFrameState } from '../../core/pack/PackMotionController'
 import {
     GOD_PACK_THEME,
     MASCOT_RIG_CONFIG,
+    PACK_BRAND,
     PACK_THEMES,
+    type PackBrandConfig,
     type PackTheme,
     hexToRgb01,
 } from '../../core/pack/PackThemeData';
@@ -25,6 +27,7 @@ import {
 import type { MascotFeedbackFlags } from '../../core/pack/TearInteractionController';
 import { buildTearBodyMeshes } from '../../core/pack/TearMeshBuilder';
 import type { TearSequenceFrameState } from '../../core/pack/TearSequenceController';
+import { setLayerRecursive } from '../opening/OpeningLayerUtils';
 import { DynamicPackMesh } from './DynamicPackMesh';
 import { PackPrintBuilder } from './PackPrintBuilder';
 import { TearStripView } from './TearStripView';
@@ -86,6 +89,8 @@ export interface PackViewAssets {
     mascotEffect: EffectAsset;
     lipEffect: EffectAsset;
     mascotTexture: Texture2D;
+    brand?: PackBrandConfig;
+    renderLayer?: number;
 }
 
 /**
@@ -146,6 +151,7 @@ export class PackView {
 
     private themeIndex = 2; // VIOLET default
     private isGodPack = false;
+    private brandConfig: PackBrandConfig = PACK_BRAND;
 
     private tearContour: TearContour97 = generateTearLine();
     private lastContourRevision = -1;
@@ -168,6 +174,9 @@ export class PackView {
         this.root.parent = parent;
         this.bodyRoot = new Node('PackBodyRoot');
         this.bodyRoot.parent = this.root;
+        if (assets.brand) {
+            this.brandConfig = assets.brand;
+        }
 
         // Pre-bake per-pack textures once (never per frame)
         this.creaseTex = PackPrintBuilder.buildCreaseMap();
@@ -176,8 +185,8 @@ export class PackView {
         this.ouchTex = PackPrintBuilder.buildOuchTexture(MASCOT_RIG_CONFIG);
         this.sweatTex = PackPrintBuilder.buildSweatTexture();
         const initTheme = PACK_THEMES[this.themeIndex];
-        this.frontPrintTex = PackPrintBuilder.buildFrontPrint(initTheme, this.isGodPack);
-        this.backPrintTex = PackPrintBuilder.buildBackPrint(this.isGodPack);
+        this.frontPrintTex = PackPrintBuilder.buildFrontPrint(initTheme, this.isGodPack, undefined, this.brandConfig);
+        this.backPrintTex = PackPrintBuilder.buildBackPrint(this.isGodPack, undefined, this.brandConfig);
 
         // Initialize materials
         this.frontMat = this.createFoilMaterial(assets.foilEffect, false, false, this.frontPrintTex);
@@ -208,6 +217,7 @@ export class PackView {
             creaseTex: this.creaseTex,
             frontPrintTex: this.frontPrintTex,
             crimpRatio: this.dims.crimpRatio,
+            renderLayer: assets.renderLayer,
         });
 
         // Build single composite mascot quad on the front face (`styles.css:839-883`)
@@ -224,6 +234,15 @@ export class PackView {
         this.addQuadRenderer(this.mascotNode, mascotQuad, this.mascotMat);
 
         this.syncThemeAndPrint(false);
+        if (assets.renderLayer !== undefined) {
+            setLayerRecursive(this.root, assets.renderLayer);
+        }
+    }
+
+    public setBrandConfig(brand: PackBrandConfig): void {
+        if (this.brandConfig === brand) return;
+        this.brandConfig = brand;
+        this.syncThemeAndPrint(true);
     }
 
     public setTheme(index: number): void {
@@ -607,8 +626,8 @@ export class PackView {
     private syncThemeAndPrint(rebuildTextures: boolean): void {
         const theme = PACK_THEMES[this.themeIndex];
         if (rebuildTextures) {
-            PackPrintBuilder.buildFrontPrint(theme, this.isGodPack, this.frontPrintTex);
-            PackPrintBuilder.buildBackPrint(this.isGodPack, this.backPrintTex);
+            PackPrintBuilder.buildFrontPrint(theme, this.isGodPack, this.frontPrintTex, this.brandConfig);
+            PackPrintBuilder.buildBackPrint(this.isGodPack, this.backPrintTex, this.brandConfig);
         }
 
         const [br, bg, bb] = hexToRgb01(theme.color);

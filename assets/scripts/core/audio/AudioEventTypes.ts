@@ -87,6 +87,7 @@ export interface ProceduralAudioInterface {
     cardHover(slot: number): void;
     click(): void;
     getTelemetry(): AudioTelemetry;
+    stopActiveVoices?(): void;
     destroy(): void;
 }
 
@@ -118,6 +119,7 @@ export class AudioEventRouter {
     private reducedMotion = false;
     private ouchFiredForCurrentTear = false;
     private ripActive = false;
+    private boundGeneration: number | null = null;
     private lastBurstGeneration = -1;
     private lastSwirlGeneration = -1;
 
@@ -133,16 +135,44 @@ export class AudioEventRouter {
         return this.reducedMotion;
     }
 
-    public onPackArrive(): void {
+    public bindGeneration(generation: number): void {
+        this.onStopRip();
+        this.ouchFiredForCurrentTear = false;
+        this.boundGeneration = generation;
+    }
+
+    public getBoundGeneration(): number | null {
+        return this.boundGeneration;
+    }
+
+    public unbindSession(): void {
+        this.stopAllSessionAudio();
+        this.boundGeneration = null;
+    }
+
+    public stopAllSessionAudio(): void {
+        this.onStopRip();
+        this.ouchFiredForCurrentTear = false;
+        this.sink.stopActiveVoices?.();
+    }
+
+    private isStaleGeneration(generation?: number): boolean {
+        return generation !== undefined && this.boundGeneration !== null && generation !== this.boundGeneration;
+    }
+
+    public onPackArrive(generation?: number): void {
+        if (this.isStaleGeneration(generation)) return;
         if (this.reducedMotion) return;
         this.sink.packArrive();
     }
 
-    public onPackGrabbed(): void {
+    public onPackGrabbed(generation?: number): void {
+        if (this.isStaleGeneration(generation)) return;
         this.sink.grab();
     }
 
-    public onTearWinceStart(): void {
+    public onTearWinceStart(generation?: number): void {
+        if (this.isStaleGeneration(generation)) return;
         if (this.ouchFiredForCurrentTear) return;
         this.ouchFiredForCurrentTear = true;
         this.sink.ouch();
@@ -154,7 +184,9 @@ export class AudioEventRouter {
         rawDtSec: number,
         isPaused: boolean,
         isActivelyTearing = true,
+        generation?: number,
     ): void {
+        if (this.isStaleGeneration(generation)) return;
         if (stageBeforeTear === 'idle' && !isPaused && isActivelyTearing) {
             const intensity = computeRipIntensity(deltaProgress, rawDtSec);
             if (intensity > 0) {
@@ -173,7 +205,8 @@ export class AudioEventRouter {
         }
     }
 
-    public onTearRelease(wasWincing: boolean, isPartialSettle: boolean): void {
+    public onTearRelease(wasWincing: boolean, isPartialSettle: boolean, generation?: number): void {
+        if (this.isStaleGeneration(generation)) return;
         this.onStopRip();
         this.ouchFiredForCurrentTear = false;
         if (isPartialSettle) {
@@ -191,29 +224,40 @@ export class AudioEventRouter {
     }
 
     public onPackOpened(openingGeneration: number, isGodPack: boolean): void {
+        if (this.isStaleGeneration(openingGeneration)) return;
+        if (openingGeneration <= this.lastBurstGeneration) return;
         this.onStopRip();
         this.ouchFiredForCurrentTear = false;
-        if (this.lastBurstGeneration === openingGeneration) return;
         this.lastBurstGeneration = openingGeneration;
         this.sink.burst(isGodPack);
     }
 
     public onOrbitStarted(openingGeneration: number, durationSec: number): void {
-        if (this.lastSwirlGeneration === openingGeneration) return;
+        if (this.isStaleGeneration(openingGeneration)) return;
+        if (openingGeneration <= this.lastSwirlGeneration) return;
         this.lastSwirlGeneration = openingGeneration;
         if (this.reducedMotion) return;
         this.sink.swirl(durationSec);
     }
 
-    public onShakePeek(maxRank: number): void {
+    public onShakePeek(maxRank: number, generation?: number): void {
+        if (this.isStaleGeneration(generation)) return;
         this.sink.shake(maxRank);
     }
 
-    public onCardLanded(slot: number): void {
+    public onCardLanded(slot: number, generation?: number): void {
+        if (this.isStaleGeneration(generation)) return;
         this.sink.cardLand(slot);
     }
 
-    public onCardHoverChanged(slot: number, rarity: CardRarity, hovered: boolean, revealed: boolean): void {
+    public onCardHoverChanged(
+        slot: number,
+        rarity: CardRarity,
+        hovered: boolean,
+        revealed: boolean,
+        generation?: number,
+    ): void {
+        if (this.isStaleGeneration(generation)) return;
         if (!hovered) return;
         if (!revealed && RARITY_META[rarity].rank >= 2) {
             this.sink.cardTease(rarity, slot);
@@ -222,7 +266,8 @@ export class AudioEventRouter {
         }
     }
 
-    public onCardRevealed(rarity: CardRarity, slot: number): void {
+    public onCardRevealed(rarity: CardRarity, slot: number, generation?: number): void {
+        if (this.isStaleGeneration(generation)) return;
         this.sink.cardFlip(rarity, slot);
     }
 
@@ -230,8 +275,11 @@ export class AudioEventRouter {
         this.sink.click();
     }
 
-    public onResetForNewPack(): void {
+    public onResetForNewPack(nextGeneration?: number): void {
         this.onStopRip();
         this.ouchFiredForCurrentTear = false;
+        if (nextGeneration !== undefined) {
+            this.boundGeneration = nextGeneration;
+        }
     }
 }

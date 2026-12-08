@@ -1,6 +1,7 @@
 import { EffectAsset, Material, Node, Vec3, Vec4 } from 'cc';
 import type { RibbonJetController } from '../../core/effects/RibbonJetController';
 import { type RibbonBuildConfig, RibbonJetGeometryBuilder } from '../../core/effects/RibbonJetGeometry';
+import { setLayerRecursive } from '../opening/OpeningLayerUtils';
 import { DynamicRibbonMesh } from './DynamicRibbonMesh';
 
 export type RibbonLayerDebugMode = 'all' | 'band-only' | 'seam-only' | 'glow-only' | 'mote-only';
@@ -58,7 +59,7 @@ export class RibbonJetView {
         activeDrawCallsEstimate: 0,
     };
 
-    constructor(parent: Node, effect: EffectAsset) {
+    constructor(parent: Node, effect: EffectAsset, renderLayer?: number) {
         this.anchorNode = new Node('RibbonAnchorRoot');
         this.anchorNode.parent = parent;
 
@@ -75,6 +76,10 @@ export class RibbonJetView {
         this.bandsMesh = new DynamicRibbonMesh(this.anchorNode, 'RibbonBandsMesh', this.bandMat, 10240, 30720);
         this.seamsMesh = new DynamicRibbonMesh(this.anchorNode, 'RibbonSeamsMesh', this.seamMat, 10560, 31680);
         this.motesMesh = new DynamicRibbonMesh(this.anchorNode, 'RibbonMotesMesh', this.moteMat, 64, 96);
+
+        if (renderLayer !== undefined) {
+            setLayerRecursive(this.anchorNode, renderLayer);
+        }
     }
 
     public setEnabled(enabled: boolean): void {

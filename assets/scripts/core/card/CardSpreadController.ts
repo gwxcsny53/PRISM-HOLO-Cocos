@@ -11,22 +11,11 @@
 
 import { stepSprings } from '../pack/SpringValue';
 import {
-    ASTRAL_CARD,
     type CardDefinition,
     type CardFoilVariant,
-    EMBER_CARD,
-    FACET_CARD,
-    HELIOS_CARD,
-    MOCHI_CARD,
-    NIMBUS_CARD,
-    ORBIT_CARD,
-    PRISMIX_CARD,
     RARITY_META,
-    SPROUT_CARD,
-    TIDE_CARD,
-    VORTEX_CARD,
-    VOXEL_CARD,
 } from './CardData';
+import type { PackCardEntry, PackOpeningData } from '../opening/PackOpeningTypes';
 import { type ComputedFanSlot, computeFanSlotPose } from './CardFanLayout';
 import {
     CardMotionController,
@@ -45,21 +34,7 @@ import {
 
 export type OpeningStageState = 'enter' | 'idle' | 'open' | 'spread';
 export type CardSpreadPhase = 'inside' | 'ejected' | 'orbit' | 'fanned';
-export type TestDeckId = 'mixed' | 'foil-variant' | 'all-high-rarity' | 'catalog-a' | 'catalog-b';
-
-export interface PackCardEntry {
-    instanceId: string;
-    cardDefinition: CardDefinition;
-    foilVariant: CardFoilVariant;
-}
-
-export interface PackOpeningData {
-    id: TestDeckId;
-    label: string;
-    isGodPack: boolean;
-    themeId: 'prism-blue' | 'solar-gold';
-    entries: readonly PackCardEntry[];
-}
+export type { PackCardEntry, PackOpeningData };
 
 export interface PackOpenSnapshot {
     openingGeneration: number;
@@ -122,92 +97,6 @@ interface PendingBatchReveal {
     dueSec: number;
 }
 
-const FIXED_MIXED_ENTRIES: readonly PackCardEntry[] = [
-    { instanceId: 'mixed_0_astral', cardDefinition: ASTRAL_CARD, foilVariant: 'none' },
-    { instanceId: 'mixed_1_helios', cardDefinition: HELIOS_CARD, foilVariant: 'none' },
-    { instanceId: 'mixed_2_orbit', cardDefinition: ORBIT_CARD, foilVariant: 'none' },
-    { instanceId: 'mixed_3_blaze', cardDefinition: EMBER_CARD, foilVariant: 'none' },
-    { instanceId: 'mixed_4_mochi', cardDefinition: MOCHI_CARD, foilVariant: 'none' },
-];
-
-const FIXED_FOIL_ENTRIES: readonly PackCardEntry[] = [
-    { instanceId: 'foil_0_mochi_none', cardDefinition: MOCHI_CARD, foilVariant: 'none' },
-    { instanceId: 'foil_1_mochi_reverse', cardDefinition: MOCHI_CARD, foilVariant: 'reverse' },
-    { instanceId: 'foil_2_mochi_prism', cardDefinition: MOCHI_CARD, foilVariant: 'prism' },
-    { instanceId: 'foil_3_prismix_none', cardDefinition: PRISMIX_CARD, foilVariant: 'none' },
-    { instanceId: 'foil_4_astral_prism', cardDefinition: ASTRAL_CARD, foilVariant: 'prism' },
-];
-
-const FIXED_HIGH_RARITY_ENTRIES: readonly PackCardEntry[] = [
-    { instanceId: 'high_0_astral_prism', cardDefinition: ASTRAL_CARD, foilVariant: 'prism' },
-    { instanceId: 'high_1_prismix_none', cardDefinition: PRISMIX_CARD, foilVariant: 'none' },
-    { instanceId: 'high_2_helios_reverse', cardDefinition: HELIOS_CARD, foilVariant: 'reverse' },
-    { instanceId: 'high_3_orbit_prism', cardDefinition: ORBIT_CARD, foilVariant: 'prism' },
-    { instanceId: 'high_4_orbit_none', cardDefinition: ORBIT_CARD, foilVariant: 'none' },
-];
-
-const FIXED_CATALOG_A_ENTRIES: readonly PackCardEntry[] = [
-    { instanceId: 'catA_0_voxel_none', cardDefinition: VOXEL_CARD, foilVariant: 'none' },
-    { instanceId: 'catA_1_sprout_none', cardDefinition: SPROUT_CARD, foilVariant: 'none' },
-    { instanceId: 'catA_2_cloudy_none', cardDefinition: NIMBUS_CARD, foilVariant: 'none' },
-    { instanceId: 'catA_3_ripple_reverse', cardDefinition: TIDE_CARD, foilVariant: 'reverse' },
-    { instanceId: 'catA_4_nebula_none', cardDefinition: VORTEX_CARD, foilVariant: 'none' },
-];
-
-const FIXED_CATALOG_B_ENTRIES: readonly PackCardEntry[] = [
-    { instanceId: 'catB_0_amethyst_none', cardDefinition: FACET_CARD, foilVariant: 'none' },
-    { instanceId: 'catB_1_ripple_none', cardDefinition: TIDE_CARD, foilVariant: 'none' },
-    { instanceId: 'catB_2_voxel_prism', cardDefinition: VOXEL_CARD, foilVariant: 'prism' },
-    { instanceId: 'catB_3_mochi_reverse', cardDefinition: MOCHI_CARD, foilVariant: 'reverse' },
-    { instanceId: 'catB_4_saturn_none', cardDefinition: ORBIT_CARD, foilVariant: 'none' },
-];
-
-export const FIXED_TEST_DECKS: Record<TestDeckId, PackOpeningData> = {
-    mixed: {
-        id: 'mixed',
-        label: '普通混合包 (Astral..Mochi)',
-        isGodPack: false,
-        themeId: 'prism-blue',
-        entries: FIXED_MIXED_ENTRIES,
-    },
-    'foil-variant': {
-        id: 'foil-variant',
-        label: '异画测试包 (3×Mochi异画+Ultra/Secret)',
-        isGodPack: false,
-        themeId: 'solar-gold',
-        entries: FIXED_FOIL_ENTRIES,
-    },
-    'all-high-rarity': {
-        id: 'all-high-rarity',
-        label: '全高罕测试包 (全手动揭晓)',
-        isGodPack: true,
-        themeId: 'prism-blue',
-        entries: FIXED_HIGH_RARITY_ENTRIES,
-    },
-    'catalog-a': {
-        id: 'catalog-a',
-        label: '扩展图鉴包 A (Voxel..Vortex)',
-        isGodPack: false,
-        themeId: 'prism-blue',
-        entries: FIXED_CATALOG_A_ENTRIES,
-    },
-    'catalog-b': {
-        id: 'catalog-b',
-        label: '扩展图鉴包 B (Facet/Tide/Voxel/Mochi/Orbit)',
-        isGodPack: false,
-        themeId: 'solar-gold',
-        entries: FIXED_CATALOG_B_ENTRIES,
-    },
-};
-
-export function getFixedTestDeck(id: TestDeckId): PackOpeningData {
-    const deck = FIXED_TEST_DECKS[id];
-    if (!deck) {
-        throw new Error(`Unknown test deck id: "${String(id)}"`);
-    }
-    return deck;
-}
-
 export class CardSpreadController {
     public stageState: OpeningStageState = 'enter';
     public openingGeneration = 0;
@@ -222,7 +111,7 @@ export class CardSpreadController {
 
     public readonly items: CardSpreadItem[] = [];
 
-    private activeDeck: PackOpeningData = FIXED_TEST_DECKS.mixed;
+    private activeDeck: PackOpeningData;
     private snapshot: PackOpenSnapshot | null = null;
     private events: SpreadLifecycleEvents = {};
     private readonly rng: () => number;
@@ -234,7 +123,12 @@ export class CardSpreadController {
     private readonly tmpOrbit: OrbitPoseResult = { u: 0, x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0, landed: false };
     private readonly depthSortScratch: CardSpreadItem[] = [];
 
-    constructor(deck: PackOpeningData = FIXED_TEST_DECKS.mixed, rng: () => number = Math.random) {
+    constructor(deck: PackOpeningData, rng: () => number = Math.random) {
+        if (!deck || !Array.isArray(deck.entries) || deck.entries.length !== 5) {
+            throw new Error(
+                `CardSpreadController requires a valid PackOpeningData with 5 entries (got ${deck?.entries?.length ?? 0})`,
+            );
+        }
         this.activeDeck = deck;
         this.rng = rng;
         for (let i = 0; i < 5; i++) {
@@ -363,12 +257,16 @@ export class CardSpreadController {
     }
 
     /** Called cleanly once per pack burst (`main.js:1243-1340, 1715-1793`). */
-    public startPackOpening(snap: Omit<PackOpenSnapshot, 'openingGeneration'>, viewport: CardViewportMetrics): void {
+    public startPackOpening(
+        snap: Omit<PackOpenSnapshot, 'openingGeneration'>,
+        viewport: CardViewportMetrics,
+        opts?: { generation?: number },
+    ): void {
         if (this.stageState === 'open' || this.stageState === 'spread') {
             return;
         }
 
-        const gen = this.openingGeneration + 1;
+        const gen = opts?.generation !== undefined ? opts.generation : this.openingGeneration + 1;
         this.openingGeneration = gen;
         this.activeDeck = snap.deck;
         this.reducedMotion = snap.reducedMotion;
@@ -418,7 +316,6 @@ export class CardSpreadController {
             if (snap.reducedMotion) {
                 item.phase = 'fanned';
                 item.visible = true;
-                item.motion.setSettled(fan, item.slot, false);
                 item.lastFrame = item.motion.step(0, viewport);
             } else {
                 item.phase = 'inside';
@@ -452,15 +349,25 @@ export class CardSpreadController {
             }
         }
 
+        if (this.openingGeneration !== gen || this.stageState !== 'open' || !this.snapshot) {
+            return;
+        }
         this.events.onPackOpened?.(this.snapshot);
 
         if (snap.reducedMotion) {
+            if (this.openingGeneration !== gen || this.stageState !== 'open') return;
             this.orbitStartedAtSec = this.clockSec;
             this.orbitStartedFired = true;
             this.events.onOrbitStarted?.(gen);
             for (const item of this.items) {
+                if (this.openingGeneration !== gen || this.stageState !== 'open') return;
                 item.landedEventFired = true;
                 this.events.onCardLanded?.(this.ctxFor(item));
+            }
+            for (const item of this.items) {
+                if (this.openingGeneration !== gen || this.stageState !== 'open') return;
+                item.motion.setSettled(item.fan, item.slot, false);
+                item.lastFrame = item.motion.step(0, viewport);
             }
         }
     }
@@ -548,8 +455,12 @@ export class CardSpreadController {
     }
 
     /** Resets spread, cancels all timers/queues, and returns stage for Play Again (`main.js:2004-2014`). */
-    public resetForNewPack(nextDeck?: PackOpeningData, viewport?: CardViewportMetrics): void {
-        this.openingGeneration++;
+    public resetForNewPack(
+        nextDeck?: PackOpeningData,
+        viewport?: CardViewportMetrics,
+        opts?: { generation?: number },
+    ): void {
+        this.openingGeneration = opts?.generation !== undefined ? opts.generation : this.openingGeneration + 1;
         if (nextDeck) {
             this.setDeck(nextDeck);
         }

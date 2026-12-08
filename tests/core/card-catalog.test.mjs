@@ -5,7 +5,7 @@ import { registerHooks } from 'node:module';
 
 registerHooks({
     resolve(specifier, context, nextResolve) {
-        if ((specifier.startsWith('./') || specifier.startsWith('../')) && !specifier.endsWith('.ts') && context.parentURL?.includes('/assets/scripts/core/')) {
+        if ((specifier.startsWith('./') || specifier.startsWith('../')) && !specifier.endsWith('.ts') && context.parentURL?.includes('/assets/scripts/')) {
             return nextResolve(`${specifier}.ts`, context);
         }
         return nextResolve(specifier, context);
@@ -40,7 +40,8 @@ const {
 } = await import('../../assets/scripts/core/card/CardCatalog.ts');
 const { resolveCardHoloConfig } = await import('../../assets/scripts/core/card/CardHoloData.ts');
 const { CardMotionController } = await import('../../assets/scripts/core/card/CardMotionController.ts');
-const { CardSpreadController, FIXED_TEST_DECKS, getFixedTestDeck } = await import('../../assets/scripts/core/card/CardSpreadController.ts');
+const { CardSpreadController } = await import('../../assets/scripts/core/card/CardSpreadController.ts');
+const { FIXED_TEST_DECKS, getFixedTestDeck } = await import('../../assets/scripts/demo/DemoFixedDecks.ts');
 
 const snapshotPath = path.resolve('local/reference/s3.1/original-catalog-snapshot.json');
 const snapshot = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));

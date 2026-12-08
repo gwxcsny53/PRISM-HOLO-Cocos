@@ -62,7 +62,12 @@ export class StageFeedbackView {
         activeDrawCalls: 0,
     };
 
-    constructor(stageNode: Node, particleParentNode: Node, effect: EffectAsset) {
+    constructor(
+        stageNode: Node,
+        particleParentNode: Node,
+        effect: EffectAsset,
+        opts?: { stageLayer?: number; particleLayer?: number },
+    ) {
         this.quadMesh = createUnitQuadMesh();
 
         this.flareMat = new Material();
@@ -76,6 +81,9 @@ export class StageFeedbackView {
 
         // Aura behind pack (styles.css:445-458: `top: 47%`, behind pack, tracks stage shake with MainCamera)
         this.auraNode = new Node('PackPeekAuraQuad');
+        if (opts?.stageLayer !== undefined) {
+            this.auraNode.layer = opts.stageLayer;
+        }
         this.auraNode.parent = stageNode;
         this.auraNode.setPosition(0, 0.06, -0.55);
         this.auraNode.active = false;
@@ -87,7 +95,7 @@ export class StageFeedbackView {
 
         // Radial stage flare on ParticleCamera (`PARTICLE_RENDER_LAYER`, `z = 50` above particles, below HUD)
         this.flareNode = new Node('StageImpactFlareQuad');
-        this.flareNode.layer = PARTICLE_RENDER_LAYER;
+        this.flareNode.layer = opts?.particleLayer ?? PARTICLE_RENDER_LAYER;
         this.flareNode.parent = particleParentNode;
         this.flareNode.setPosition(0, 0, 50);
         this.flareNode.active = false;

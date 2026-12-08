@@ -1,5 +1,5 @@
 import { ImageAsset, Texture2D } from 'cc';
-import { PACK_BRAND, type PackTheme } from '../../core/pack/PackThemeData';
+import { PACK_BRAND, type PackBrandConfig, type PackTheme } from '../../core/pack/PackThemeData';
 
 function createCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
     const canvas = document.createElement('canvas');
@@ -75,7 +75,12 @@ function drawSpacedText(
  * per-pack randomized crease map, and mascot eye/mouth decals.
  */
 export class PackPrintBuilder {
-    public static buildFrontPrint(theme: PackTheme, isGodPack: boolean, existing?: Texture2D): Texture2D {
+    public static buildFrontPrint(
+        theme: PackTheme,
+        isGodPack: boolean,
+        existing?: Texture2D,
+        brand: PackBrandConfig = PACK_BRAND,
+    ): Texture2D {
         const w = 1024;
         const h = 1484;
         const [canvas, ctx] = createCanvas(w, h);
@@ -89,7 +94,7 @@ export class PackPrintBuilder {
         ctx.shadowColor = 'rgba(0, 0, 0, 0.42)';
         ctx.shadowBlur = 4;
         ctx.shadowOffsetY = 2;
-        drawSpacedText(ctx, PACK_BRAND.tearHint, w * 0.085, h * 0.078, w * 0.005, 'left');
+        drawSpacedText(ctx, brand.tearHint, w * 0.085, h * 0.078, w * 0.005, 'left');
         ctx.restore();
 
         // 2. Dashed tear guide (`styles.css:666-673`): left 5%..95%, top 11.4%
@@ -170,7 +175,7 @@ export class PackPrintBuilder {
         ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
         ctx.shadowBlur = 12;
         ctx.shadowOffsetY = 5;
-        drawSpacedText(ctx, PACK_BRAND.logo, fx + fw * 0.068, headerY, w * 0.011, 'left');
+        drawSpacedText(ctx, brand.logo, fx + fw * 0.068, headerY, w * 0.011, 'left');
         ctx.restore();
 
         // Edition tag pill on top-right
@@ -211,7 +216,7 @@ export class PackPrintBuilder {
         ctx.font = `600 ${microFont}px system-ui, -apple-system, sans-serif`;
         ctx.fillStyle = 'rgba(255, 255, 255, 0.64)';
         ctx.textBaseline = 'bottom';
-        drawSpacedText(ctx, PACK_BRAND.microSpec, w * 0.5, footBottomY, w * 0.003, 'center');
+        drawSpacedText(ctx, brand.microSpec, w * 0.5, footBottomY, w * 0.003, 'center');
 
         const ruleY = footBottomY - microFont - w * 0.018;
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
@@ -224,14 +229,18 @@ export class PackPrintBuilder {
         const rowY = ruleY - w * 0.015;
         ctx.font = `700 ${footFont}px system-ui, -apple-system, sans-serif`;
         ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-        drawSpacedText(ctx, PACK_BRAND.footerLeft, footLeftX, rowY, w * 0.0032, 'left');
-        drawSpacedText(ctx, PACK_BRAND.footerRight, footRightX, rowY, w * 0.0032, 'right');
+        drawSpacedText(ctx, brand.footerLeft, footLeftX, rowY, w * 0.0032, 'left');
+        drawSpacedText(ctx, brand.footerRight, footRightX, rowY, w * 0.0032, 'right');
         ctx.restore();
 
         return canvasToTexture(canvas, existing);
     }
 
-    public static buildBackPrint(isGodPack: boolean, existing?: Texture2D): Texture2D {
+    public static buildBackPrint(
+        isGodPack: boolean,
+        existing?: Texture2D,
+        brand: PackBrandConfig = PACK_BRAND,
+    ): Texture2D {
         const w = 1024;
         const h = 1484;
         const [canvas, ctx] = createCanvas(w, h);
@@ -259,10 +268,10 @@ export class PackPrintBuilder {
         ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
         ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
         ctx.shadowBlur = 10;
-        drawSpacedText(ctx, PACK_BRAND.logo, centerX, by + bh * 0.14, w * 0.009, 'center');
+        drawSpacedText(ctx, brand.logo, centerX, by + bh * 0.14, w * 0.009, 'center');
         ctx.shadowBlur = 0;
 
-        const lines = PACK_BRAND.backHeadline.split('\n');
+        const lines = brand.backHeadline.split('\n');
         const blurbSize = Math.round(w * 0.036);
         ctx.font = `500 ${blurbSize}px system-ui, -apple-system, sans-serif`;
         ctx.fillStyle = 'rgba(255, 255, 255, 0.90)';
@@ -273,7 +282,7 @@ export class PackPrintBuilder {
         const specSize = Math.round(w * 0.021);
         ctx.font = `600 ${specSize}px system-ui, -apple-system, sans-serif`;
         ctx.fillStyle = 'rgba(255, 255, 255, 0.62)';
-        drawSpacedText(ctx, PACK_BRAND.backSpec, centerX, by + bh * 0.76, w * 0.0025, 'center');
+        drawSpacedText(ctx, brand.backSpec, centerX, by + bh * 0.76, w * 0.0025, 'center');
         ctx.restore();
 
         // 2. Back barcode (`styles.css:819-836`): left 28%..72%, bottom 6.8%+6% = 12.8%, height 9.2%

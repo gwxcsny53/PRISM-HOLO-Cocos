@@ -29,7 +29,7 @@ import { buildTearBodyMeshes } from '../../core/pack/TearMeshBuilder';
 import type { TearSequenceFrameState } from '../../core/pack/TearSequenceController';
 import { setLayerRecursive } from '../opening/OpeningLayerUtils';
 import { DynamicPackMesh } from './DynamicPackMesh';
-import { PackPrintBuilder } from './PackPrintBuilder';
+import { PackPrintBuilder, type PackPrintStyleOptions } from './PackPrintBuilder';
 import { TearStripView } from './TearStripView';
 
 /**
@@ -84,12 +84,32 @@ export interface PackDynamicMeshStats {
     stripInspectMode: StripInspectMode;
 }
 
+export interface PackMascotViewConfig {
+    readonly mode: 'default' | 'custom' | 'hidden';
+    readonly rigged: boolean;
+    readonly rig: {
+        readonly eyeLeft: { readonly x: number; readonly y: number; readonly size: number };
+        readonly eyeRight: { readonly x: number; readonly y: number; readonly size: number };
+        readonly mouth: { readonly x: number; readonly y: number; readonly width: number };
+        readonly sweat: { readonly x: number; readonly y: number; readonly width: number };
+    };
+    readonly scale: number;
+    readonly offsetX: number;
+    readonly offsetY: number;
+    readonly ouchTexture?: Texture2D | null;
+}
+
 export interface PackViewAssets {
     foilEffect: EffectAsset;
     mascotEffect: EffectAsset;
     lipEffect: EffectAsset;
     mascotTexture: Texture2D;
     brand?: PackBrandConfig;
+    themes?: readonly PackTheme[];
+    godPackTheme?: PackTheme;
+    printStyle?: PackPrintStyleOptions;
+    foilIntensity?: number;
+    mascot?: PackMascotViewConfig;
     renderLayer?: number;
 }
 
@@ -115,10 +135,14 @@ export class PackView {
     private eyeTex: Texture2D;
     private mouthTex: Texture2D;
     private ouchTex: Texture2D;
+    private ownsOuchTex = true;
     private sweatTex: Texture2D;
 
     private readonly mascotNode: Node;
     private readonly mascotBasePos = new Vec3();
+    private readonly mascotBaseScale = 1;
+    private readonly mascotMode: 'default' | 'custom' | 'hidden';
+    private readonly mascotRigged: boolean;
     private mascotClockSec = 0;
     private ouchBlend = 0;
     private sweatBlend = 0;
@@ -147,8 +171,13 @@ export class PackView {
     private readonly tmpHighlightColor = new Vec4();
     private readonly tmpShadowColor = new Vec4();
     private readonly tmpModeParams = new Vec4();
+    private readonly tmpShadeParams = new Vec4(0, 0, 1, 0);
     private readonly tmpLipModeParams = new Vec4(0, 0, 0, 0);
 
+    private readonly themeCatalog: readonly PackTheme[];
+    private readonly godPackTheme: PackTheme;
+    private readonly printStyle?: PackPrintStyleOptions;
+    private readonly foilIntensity: number;
     private themeIndex = 2; // VIOLET default
     private isGodPack = false;
     private brandConfig: PackBrandConfig = PACK_BRAND;
@@ -177,22 +206,59 @@ export class PackView {
         if (assets.brand) {
             this.brandConfig = assets.brand;
         }
+        this.themeCatalog = assets.themes && assets.themes.length > 0 ? assets.themes : PACK_THEMES;
+        this.godPackTheme = assets.godPackTheme ?? GOD_PACK_THEME;
+        this.printStyle = assets.printStyle
+            ? {
+                  ...assets.printStyle,
+                  crimpRatio: assets.printStyle.crimpRatio ?? this.dims.crimpRatio,
+                  godPackTheme: assets.godPackTheme ?? GOD_PACK_THEME,
+              }
+            : assets.godPackTheme
+              ? { godPackTheme: assets.godPackTheme }
+              : undefined;
+        this.foilIntensity = assets.foilIntensity ?? 1;
+        this.mascotMode = assets.mascot?.mode ?? 'default';
+        this.mascotRigged = this.mascotMode === 'hidden' ? false : (assets.mascot?.rigged ?? true);
+        this.mascotBaseScale = assets.mascot?.scale ?? 1;
+
+        const defaultIdx = this.themeCatalog.findIndex((t) => t.code.toUpperCase() === 'VLT-03');
+        this.themeIndex = defaultIdx >= 0 ? defaultIdx : Math.min(2, this.themeCatalog.length - 1);
+
+        const rigCfg = assets.mascot?.rig ?? MASCOT_RIG_CONFIG;
 
         // Pre-bake per-pack textures once (never per frame)
         this.creaseTex = PackPrintBuilder.buildCreaseMap();
         this.eyeTex = PackPrintBuilder.buildEyeTexture();
         this.mouthTex = PackPrintBuilder.buildMouthTexture();
-        this.ouchTex = PackPrintBuilder.buildOuchTexture(MASCOT_RIG_CONFIG);
+        if (assets.mascot?.ouchTexture && assets.mascot.ouchTexture.isValid) {
+            this.ouchTex = assets.mascot.ouchTexture;
+            this.ownsOuchTex = false;
+        } else {
+            this.ouchTex = PackPrintBuilder.buildOuchTexture(rigCfg);
+            this.ownsOuchTex = true;
+        }
         this.sweatTex = PackPrintBuilder.buildSweatTexture();
-        const initTheme = PACK_THEMES[this.themeIndex];
-        this.frontPrintTex = PackPrintBuilder.buildFrontPrint(initTheme, this.isGodPack, undefined, this.brandConfig);
-        this.backPrintTex = PackPrintBuilder.buildBackPrint(this.isGodPack, undefined, this.brandConfig);
+        const initTheme = this.themeCatalog[this.themeIndex];
+        this.frontPrintTex = PackPrintBuilder.buildFrontPrint(
+            initTheme,
+            this.isGodPack,
+            undefined,
+            this.brandConfig,
+            this.printStyle,
+        );
+        this.backPrintTex = PackPrintBuilder.buildBackPrint(
+            this.isGodPack,
+            undefined,
+            this.brandConfig,
+            this.printStyle,
+        );
 
         // Initialize materials
         this.frontMat = this.createFoilMaterial(assets.foilEffect, false, false, this.frontPrintTex);
         this.backMat = this.createFoilMaterial(assets.foilEffect, true, false, this.backPrintTex);
         this.sideMat = this.createFoilMaterial(assets.foilEffect, false, true, this.frontPrintTex);
-        this.mascotMat = this.createCompositeMascotMaterial(assets.mascotEffect, assets.mascotTexture);
+        this.mascotMat = this.createCompositeMascotMaterial(assets.mascotEffect, assets.mascotTexture, rigCfg);
         this.lipMat = this.createLipMaterial(assets.lipEffect);
 
         // Build pre-allocated dynamic meshes for Pouch Body (vertex reuse cuts peak verts to ~2.5k)
@@ -222,12 +288,16 @@ export class PackView {
 
         // Build single composite mascot quad on the front face (`styles.css:839-883`)
         const mascotSize = this.dims.width * 0.78;
-        const mascotCenterY = (0.5 - (0.295 + (0.78 * 0.69) * 0.5)) * this.dims.height;
+        const offsetXWorld = (assets.mascot?.offsetX ?? 0) * this.dims.width;
+        const offsetYWorld = (assets.mascot?.offsetY ?? 0) * this.dims.height;
+        const mascotCenterY = (0.5 - (0.295 + (0.78 * 0.69) * 0.5)) * this.dims.height + offsetYWorld;
         const surfaceZ = getPillowSurfaceZ(0.5, 0.564, this.dims);
         this.mascotNode = new Node('MascotQuad');
         this.mascotNode.parent = this.bodyRoot;
-        this.mascotBasePos.set(0, mascotCenterY, surfaceZ + 0.012);
+        this.mascotBasePos.set(offsetXWorld, mascotCenterY, surfaceZ + 0.012);
         this.mascotNode.setPosition(this.mascotBasePos);
+        this.mascotNode.setScale(this.mascotBaseScale, this.mascotBaseScale, 1);
+        this.mascotNode.active = this.mascotMode !== 'hidden';
 
         const mascotQuad = createUiUvQuadMesh(mascotSize, mascotSize);
         this.createdMeshes.push(mascotQuad);
@@ -246,14 +316,14 @@ export class PackView {
     }
 
     public setTheme(index: number): void {
-        const clamped = ((index % PACK_THEMES.length) + PACK_THEMES.length) % PACK_THEMES.length;
+        const clamped = ((index % this.themeCatalog.length) + this.themeCatalog.length) % this.themeCatalog.length;
         if (clamped === this.themeIndex) return;
         this.themeIndex = clamped;
         this.syncThemeAndPrint(true);
     }
 
     public getTheme(): PackTheme {
-        return this.isGodPack ? GOD_PACK_THEME : PACK_THEMES[this.themeIndex];
+        return this.isGodPack ? this.godPackTheme : this.themeCatalog[this.themeIndex];
     }
 
     public getThemeIndex(): number {
@@ -414,7 +484,12 @@ export class PackView {
         this.tmpHueParams.set(state.shader.hueShift, 0.42, 0.04, 0);
         this.mascotMat.setProperty('hueParams', this.tmpHueParams);
 
-        this.tmpExprParams.set(state.pupilOffset[0], state.pupilOffset[1], state.eyeScaleY, 0);
+        this.tmpExprParams.set(
+            state.pupilOffset[0],
+            state.pupilOffset[1],
+            state.eyeScaleY,
+            this.mascotRigged ? 0 : 1,
+        );
         this.mascotMat.setProperty('exprParams', this.tmpExprParams);
     }
 
@@ -423,13 +498,14 @@ export class PackView {
      * matching `styles.css:905-953`. Zero per-frame allocations or texture rebuilds.
      */
     public applyMascotFeedback(dt: number, feedback: MascotFeedbackFlags, reducedMotion: boolean): void {
+        if (this.mascotMode === 'hidden') return;
         const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(0.05, dt) : 0;
         this.mascotClockSec += safeDt;
 
         const targetScaleX = feedback.tearing ? 1.06 : feedback.tugging ? 0.95 : 1.0;
         const targetScaleY = feedback.tearing ? 0.92 : feedback.tugging ? 1.07 : 1.0;
-        const targetOuch = feedback.tearing ? 1.0 : 0.0;
-        const targetSweat = feedback.wincing ? 1.0 : 0.0;
+        const targetOuch = this.mascotRigged && feedback.tearing ? 1.0 : 0.0;
+        const targetSweat = this.mascotRigged && feedback.wincing ? 1.0 : 0.0;
 
         if (safeDt <= 0 || reducedMotion) {
             this.mascotScaleX = targetScaleX;
@@ -446,7 +522,11 @@ export class PackView {
             this.sweatBlend += (targetSweat - this.sweatBlend) * kSweat;
         }
 
-        this.tmpScale.set(this.mascotScaleX, this.mascotScaleY, 1);
+        this.tmpScale.set(
+            this.mascotScaleX * this.mascotBaseScale,
+            this.mascotScaleY * this.mascotBaseScale,
+            1,
+        );
         this.mascotNode.setScale(this.tmpScale);
 
         if (feedback.tearing && !reducedMotion) {
@@ -470,7 +550,7 @@ export class PackView {
         this.mascotScaleY = 1;
         this.ouchBlend = 0;
         this.sweatBlend = 0;
-        this.tmpScale.set(1, 1, 1);
+        this.tmpScale.set(this.mascotBaseScale, this.mascotBaseScale, 1);
         this.mascotNode.setScale(this.tmpScale);
         this.mascotNode.setPosition(this.mascotBasePos);
         this.tmpWinceParams.set(0, 0, 0, 0);
@@ -496,7 +576,9 @@ export class PackView {
         this.creaseTex.destroy();
         this.eyeTex.destroy();
         this.mouthTex.destroy();
-        this.ouchTex.destroy();
+        if (this.ownsOuchTex) {
+            this.ouchTex.destroy();
+        }
         this.sweatTex.destroy();
         for (const dm of this.bodyMeshes) {
             dm.destroy();
@@ -572,7 +654,16 @@ export class PackView {
         return mat;
     }
 
-    private createCompositeMascotMaterial(effectAsset: EffectAsset, bodyTexture: Texture2D): Material {
+    private createCompositeMascotMaterial(
+        effectAsset: EffectAsset,
+        bodyTexture: Texture2D,
+        rigCfg: {
+            eyeLeft: { x: number; y: number; size: number };
+            eyeRight: { x: number; y: number; size: number };
+            mouth: { x: number; y: number; width: number };
+            sweat: { x: number; y: number; width: number };
+        },
+    ): Material {
         const mat = new Material();
         mat.initialize({ effectAsset });
         mat.setProperty('mainTexture', bodyTexture);
@@ -585,49 +676,61 @@ export class PackView {
         mat.setProperty(
             'eyeLeftRect',
             new Vec4(
-                MASCOT_RIG_CONFIG.eyeLeft.x / 100,
-                MASCOT_RIG_CONFIG.eyeLeft.y / 100,
-                MASCOT_RIG_CONFIG.eyeLeft.size / 100,
-                (MASCOT_RIG_CONFIG.eyeLeft.size * 1.18) / 100,
+                rigCfg.eyeLeft.x / 100,
+                rigCfg.eyeLeft.y / 100,
+                rigCfg.eyeLeft.size / 100,
+                (rigCfg.eyeLeft.size * 1.18) / 100,
             ),
         );
         mat.setProperty(
             'eyeRightRect',
             new Vec4(
-                MASCOT_RIG_CONFIG.eyeRight.x / 100,
-                MASCOT_RIG_CONFIG.eyeRight.y / 100,
-                MASCOT_RIG_CONFIG.eyeRight.size / 100,
-                (MASCOT_RIG_CONFIG.eyeRight.size * 1.18) / 100,
+                rigCfg.eyeRight.x / 100,
+                rigCfg.eyeRight.y / 100,
+                rigCfg.eyeRight.size / 100,
+                (rigCfg.eyeRight.size * 1.18) / 100,
             ),
         );
         mat.setProperty(
             'mouthRect',
             new Vec4(
-                MASCOT_RIG_CONFIG.mouth.x / 100,
-                MASCOT_RIG_CONFIG.mouth.y / 100,
-                MASCOT_RIG_CONFIG.mouth.width / 100,
-                (MASCOT_RIG_CONFIG.mouth.width * 0.5) / 100,
+                rigCfg.mouth.x / 100,
+                rigCfg.mouth.y / 100,
+                rigCfg.mouth.width / 100,
+                (rigCfg.mouth.width * 0.5) / 100,
             ),
         );
         mat.setProperty(
             'sweatRect',
             new Vec4(
-                MASCOT_RIG_CONFIG.sweat.x / 100,
-                MASCOT_RIG_CONFIG.sweat.y / 100,
-                MASCOT_RIG_CONFIG.sweat.width / 100,
-                (MASCOT_RIG_CONFIG.sweat.width * (28 / 20)) / 100,
+                rigCfg.sweat.x / 100,
+                rigCfg.sweat.y / 100,
+                rigCfg.sweat.width / 100,
+                (rigCfg.sweat.width * (28 / 20)) / 100,
             ),
         );
-        mat.setProperty('exprParams', new Vec4(0, 0, 1, 0));
+        mat.setProperty('exprParams', new Vec4(0, 0, 1, this.mascotRigged ? 0 : 1));
         mat.setProperty('winceParams', new Vec4(0, 0, 0, 0));
         return mat;
     }
 
     private syncThemeAndPrint(rebuildTextures: boolean): void {
-        const theme = PACK_THEMES[this.themeIndex];
+        const theme = this.themeCatalog[this.themeIndex];
+        const artworkMode = Boolean(this.printStyle?.mode === 'artwork' && this.printStyle.frontArtworkTexture);
         if (rebuildTextures) {
-            PackPrintBuilder.buildFrontPrint(theme, this.isGodPack, this.frontPrintTex, this.brandConfig);
-            PackPrintBuilder.buildBackPrint(this.isGodPack, this.backPrintTex, this.brandConfig);
+            PackPrintBuilder.buildFrontPrint(
+                theme,
+                this.isGodPack,
+                this.frontPrintTex,
+                this.brandConfig,
+                this.printStyle,
+            );
+            PackPrintBuilder.buildBackPrint(
+                this.isGodPack,
+                this.backPrintTex,
+                this.brandConfig,
+                this.printStyle,
+            );
         }
 
         const [br, bg, bb] = hexToRgb01(theme.color);
@@ -638,6 +741,8 @@ export class PackView {
         this.tmpHighlightColor.set(hr, hg, hb, 1);
         this.tmpShadowColor.set(sr, sg, sb, 1);
 
+        this.tmpShadeParams.set(0, artworkMode ? 1 : 0, this.foilIntensity, 0);
+
         const mats = [this.frontMat, this.backMat, this.sideMat];
         for (let i = 0; i < mats.length; i++) {
             const mat = mats[i];
@@ -646,6 +751,7 @@ export class PackView {
             mat.setProperty('shadowColor', this.tmpShadowColor);
             this.tmpModeParams.set(this.isGodPack ? 1 : 0, i === 1 ? 1 : 0, i === 2 ? 1 : 0, this.dims.crimpRatio);
             mat.setProperty('modeParams', this.tmpModeParams);
+            mat.setProperty('shadeParams', this.tmpShadeParams);
         }
 
         this.tmpModeParams.set(this.isGodPack ? 1 : 0, 0, 0, this.dims.crimpRatio);
@@ -656,6 +762,8 @@ export class PackView {
             this.tmpModeParams,
             this.frontPrintTex,
             this.creaseTex,
+            artworkMode,
+            this.foilIntensity,
         );
 
         this.frontMat.setProperty('printMap', this.frontPrintTex);

@@ -47,6 +47,25 @@ export interface PrintTextureLease {
     released: boolean;
 }
 
+export interface CardFrameStyleOptions {
+    readonly colorOverride?: string | null;
+    readonly plaqueColorOverride?: string | null;
+    readonly edgeColorOverride?: string | null;
+    readonly overlayTexture?: Texture2D | null;
+    readonly applyOverlayToFullArt?: boolean;
+}
+
+export function computeFrameStyleCacheKey(style?: CardFrameStyleOptions): string {
+    if (!style) return 'default';
+    const fc = style.colorOverride ? style.colorOverride.toLowerCase() : '';
+    const pc = style.plaqueColorOverride ? style.plaqueColorOverride.toLowerCase() : '';
+    const ec = style.edgeColorOverride ? style.edgeColorOverride.toLowerCase() : '';
+    const ov = getTextureRuntimeId(style.overlayTexture);
+    const faov = style.applyOverlayToFullArt ? 1 : 0;
+    if (!fc && !pc && !ec && ov === 0 && faov === 0) return 'default';
+    return `fc=${fc}|pc=${pc}|ec=${ec}|ov=${ov}|faov=${faov}`;
+}
+
 export interface PrintCacheSummaryStats {
     uniqueTextures: number;
     scopeRefCount: number;
@@ -330,10 +349,25 @@ function drawBaseFrameAndWindow(
     w: number,
     h: number,
     card: CardDefinition,
+    style?: CardFrameStyleOptions,
 ): void {
-    // 1. Metallic Card Frame gradient
-    ctx.fillStyle = createCssLinearGradient(ctx, 0, 0, w, h, card.frameGradient);
+    // 1. Metallic Card Frame gradient (or custom host color override)
+    if (style?.colorOverride) {
+        const [r, g, b] = hexToRgb01(style.colorOverride).map((c) => Math.round(c * 255));
+        const grad = ctx.createLinearGradient(0, 0, w, h);
+        grad.addColorStop(0.0, `rgb(${Math.min(255, r + 24)}, ${Math.min(255, g + 24)}, ${Math.min(255, b + 24)})`);
+        grad.addColorStop(0.5, `rgb(${r}, ${g}, ${b})`);
+        grad.addColorStop(1.0, `rgb(${Math.max(0, r - 24)}, ${Math.max(0, g - 24)}, ${Math.max(0, b - 24)})`);
+        ctx.fillStyle = grad;
+    } else {
+        ctx.fillStyle = createCssLinearGradient(ctx, 0, 0, w, h, card.frameGradient);
+    }
     ctx.fillRect(0, 0, w, h);
+
+    if (style?.overlayTexture && style.overlayTexture.isValid) {
+        const ovData = (style.overlayTexture.image as unknown as { data?: unknown })?.data ?? style.overlayTexture.image;
+        drawImageSourceToCanvas(ctx, ovData, 0, 0, w, h);
+    }
 
     // Optional inset gold rim for Secret Rare (`styles.css:1537-1538`)
     if (card.hasGoldInnerFrame) {
@@ -457,6 +491,7 @@ function drawFullArtCover(
     h: number,
     card: CardDefinition,
     fullArtTexture?: Texture2D | null,
+    style?: CardFrameStyleOptions,
 ): void {
     ctx.save();
     drawRoundedRectPath(ctx, 0, 0, w, h, w * 0.052);
@@ -464,6 +499,10 @@ function drawFullArtCover(
 
     const imgData = (fullArtTexture?.image as unknown as { data?: unknown })?.data ?? fullArtTexture?.image;
     const drew = fullArtTexture && fullArtTexture.isValid && drawImageCoverToCanvas(ctx, imgData, w, h);
+    if (drew && style?.applyOverlayToFullArt && style.overlayTexture && style.overlayTexture.isValid) {
+        const ovData = (style.overlayTexture.image as unknown as { data?: unknown })?.data ?? style.overlayTexture.image;
+        drawImageSourceToCanvas(ctx, ovData, 0, 0, w, h);
+    }
     if (!drew) {
         // Controlled non-Mochi error placeholder when full-art asset failed to load or is missing
         ctx.fillStyle = '#1b1322';
@@ -525,6 +564,7 @@ function drawPlaqueAndStamp(
     h: number,
     card: CardDefinition,
     variant: CardFoilVariant,
+    style?: CardFrameStyleOptions,
 ): void {
     // Lower Collectible Plaque (`styles.css:1280-1369`)
     const plX = w * 0.064;
@@ -539,7 +579,9 @@ function drawPlaqueAndStamp(
     ctx.shadowBlur = w * 0.014;
     ctx.shadowOffsetY = w * 0.005;
     drawRoundedRectPath(ctx, plX, plY, plW, plH, plR);
-    ctx.fillStyle = createCssLinearGradient(ctx, plX, plY, plW, plH, card.plaqueGradient);
+    ctx.fillStyle = style?.plaqueColorOverride
+        ? style.plaqueColorOverride
+        : createCssLinearGradient(ctx, plX, plY, plW, plH, card.plaqueGradient);
     ctx.fill();
     ctx.restore();
 
@@ -747,25 +789,29 @@ export class CardPrintBuilder {
     public static acquireCachedFrontBase(
         card: CardDefinition,
         fullArtTexture?: Texture2D | null,
+        style?: CardFrameStyleOptions,
     ): PrintTextureLease {
         const fullArt = isFullArtCard(card);
         const srcId = fullArt ? getTextureRuntimeId(fullArtTexture) : 0;
         const cfgHash = computeCardFrontConfigHash(card);
-        const key = `${card.id}:fa=${fullArt ? 1 : 0}:src=${srcId}:cfg=${cfgHash}`;
+        const styleKey = computeFrameStyleCacheKey(style);
+        const key = `${card.id}:fa=${fullArt ? 1 : 0}:src=${srcId}:cfg=${cfgHash}:sty=${styleKey}`;
         return this.acquireFromBucket('frontBase', key, BYTES_FRONT_PRINT, () =>
-            this.buildFrontBaseTexture(card, undefined, fullArtTexture),
+            this.buildFrontBaseTexture(card, undefined, fullArtTexture, style),
         );
     }
 
     public static acquireCachedPlaque(
         card: CardDefinition,
         variant: CardFoilVariant,
+        style?: CardFrameStyleOptions,
     ): PrintTextureLease {
         const fullArt = isFullArtCard(card);
         const cfgHash = computeCardFrontConfigHash(card);
-        const key = `${card.id}:${variant}:fa=${fullArt ? 1 : 0}:cfg=${cfgHash}`;
+        const styleKey = computeFrameStyleCacheKey(style);
+        const key = `${card.id}:${variant}:fa=${fullArt ? 1 : 0}:cfg=${cfgHash}:sty=${styleKey}`;
         return this.acquireFromBucket('frontPlaque', key, BYTES_FRONT_PRINT, () =>
-            this.buildFrontPlaqueTexture(card, variant),
+            this.buildFrontPlaqueTexture(card, variant, undefined, style),
         );
     }
 
@@ -773,13 +819,15 @@ export class CardPrintBuilder {
         card: CardDefinition,
         variant: CardFoilVariant,
         fullArtTexture?: Texture2D | null,
+        style?: CardFrameStyleOptions,
     ): PrintTextureLease {
         const fullArt = isFullArtCard(card);
         const srcId = fullArt ? getTextureRuntimeId(fullArtTexture) : 0;
         const cfgHash = computeCardFrontConfigHash(card);
-        const key = `${card.id}:${variant}:fa=${fullArt ? 1 : 0}:src=${srcId}:cfg=${cfgHash}`;
+        const styleKey = computeFrameStyleCacheKey(style);
+        const key = `${card.id}:${variant}:fa=${fullArt ? 1 : 0}:src=${srcId}:cfg=${cfgHash}:sty=${styleKey}`;
         return this.acquireFromBucket('frontFallback', key, BYTES_FRONT_PRINT, () =>
-            this.buildCompositeFrontFallbackTexture(card, variant, undefined, fullArtTexture),
+            this.buildCompositeFrontFallbackTexture(card, variant, undefined, fullArtTexture, style),
         );
     }
 
@@ -1152,15 +1200,16 @@ export class CardPrintBuilder {
         card: CardDefinition,
         existing?: Texture2D,
         fullArtTexture?: Texture2D | null,
+        style?: CardFrameStyleOptions,
     ): Texture2D {
         const w = CARD_PRINT_WIDTH;
         const h = CARD_PRINT_HEIGHT;
         const [canvas, ctx] = createCanvas(w, h);
         ctx.clearRect(0, 0, w, h);
         if (isFullArtCard(card)) {
-            drawFullArtCover(ctx, w, h, card, fullArtTexture);
+            drawFullArtCover(ctx, w, h, card, fullArtTexture, style);
         } else {
-            drawBaseFrameAndWindow(ctx, w, h, card);
+            drawBaseFrameAndWindow(ctx, w, h, card, style);
         }
         return canvasToTexture(canvas, existing);
     }
@@ -1170,6 +1219,7 @@ export class CardPrintBuilder {
         card: CardDefinition,
         variant: CardFoilVariant,
         existing?: Texture2D,
+        style?: CardFrameStyleOptions,
     ): Texture2D {
         const w = CARD_PRINT_WIDTH;
         const h = CARD_PRINT_HEIGHT;
@@ -1178,7 +1228,7 @@ export class CardPrintBuilder {
         if (isFullArtCard(card)) {
             drawFoilStampOnly(ctx, w, h, variant);
         } else {
-            drawPlaqueAndStamp(ctx, w, h, card, variant);
+            drawPlaqueAndStamp(ctx, w, h, card, variant, style);
         }
         return canvasToTexture(canvas, existing);
     }
@@ -1189,18 +1239,19 @@ export class CardPrintBuilder {
         variant: CardFoilVariant,
         existing?: Texture2D,
         fullArtTexture?: Texture2D | null,
+        style?: CardFrameStyleOptions,
     ): Texture2D {
         const w = CARD_PRINT_WIDTH;
         const h = CARD_PRINT_HEIGHT;
         const [canvas, ctx] = createCanvas(w, h);
         ctx.clearRect(0, 0, w, h);
         if (isFullArtCard(card)) {
-            drawFullArtCover(ctx, w, h, card, fullArtTexture);
+            drawFullArtCover(ctx, w, h, card, fullArtTexture, style);
             drawFoilStampOnly(ctx, w, h, variant);
             return canvasToTexture(canvas, existing);
         }
 
-        drawBaseFrameAndWindow(ctx, w, h, card);
+        drawBaseFrameAndWindow(ctx, w, h, card, style);
 
         const winX = w * 0.064;
         const winY = h * 0.048;
@@ -1223,7 +1274,7 @@ export class CardPrintBuilder {
                 ],
             },
         );
-        drawPlaqueAndStamp(ctx, w, h, card, variant);
+        drawPlaqueAndStamp(ctx, w, h, card, variant, style);
         return canvasToTexture(canvas, existing);
     }
 

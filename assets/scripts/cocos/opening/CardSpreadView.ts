@@ -2,8 +2,18 @@ import { Camera, EffectAsset, Mat4, Node, Texture2D, Vec3, geometry, resources }
 import { type CardDefinition, resolveFullArtResourcePath } from '../../core/card/CardData';
 import { isLocalCardPointHit } from '../../core/card/CardInteractionController';
 import type { CardSpreadItem, PackOpeningData } from '../../core/card/CardSpreadController';
-import { CardPrintBuilder, type PrintCacheSummaryStats } from '../card/CardPrintBuilder';
-import { CardView, type CardResourceStats } from '../card/CardView';
+import type { CardHoloCustomization } from '../../core/card/CardHoloData';
+import {
+    type CardFrameStyleOptions,
+    CardPrintBuilder,
+    type PrintCacheSummaryStats,
+} from '../card/CardPrintBuilder';
+import {
+    type CardAuraStyleOptions,
+    type CardBackStyleOptions,
+    CardView,
+    type CardResourceStats,
+} from '../card/CardView';
 import { setLayerRecursive } from './OpeningLayerUtils';
 
 export interface CardSpreadViewAssets {
@@ -14,6 +24,10 @@ export interface CardSpreadViewAssets {
     auraEffect?: EffectAsset | null;
     fallbackCharTexture: Texture2D;
     preloadedCharTextures?: Map<string, Texture2D>;
+    frameStyle?: CardFrameStyleOptions;
+    backStyle?: CardBackStyleOptions;
+    holoCustomization?: CardHoloCustomization;
+    cardAuraStyle?: CardAuraStyleOptions;
     renderLayer?: number;
     deferInitialLoad?: boolean;
 }
@@ -107,6 +121,10 @@ export class CardSpreadView {
                 auraEffect: assets.auraEffect,
                 characterBodyTexture: charTex,
                 useSharedPrintCache: true,
+                frameStyle: assets.frameStyle,
+                backStyle: assets.backStyle,
+                holoCustomization: assets.holoCustomization,
+                cardAuraStyle: assets.cardAuraStyle,
                 renderLayer: this.renderLayer,
             });
             cv.setFoilVariant(entry.foilVariant);

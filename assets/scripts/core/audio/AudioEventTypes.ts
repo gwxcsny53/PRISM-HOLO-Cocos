@@ -111,20 +111,167 @@ export function createEmptySfxCallCounts(): Record<SfxEventName, number> {
 }
 
 /**
- * Pure TS gameplay-to-SFX event router enforcing original timing, generation guards,
- * Reduced Motion suppression rules (`packArrive` + `swirl` only), and tear-loop silencing.
+ * Pure TypeScript gameplay-to-SFX event router enforcing original timing, generation guards,
+ * Reduced Motion suppression rules (`packArrive` + `swirl` only), per-event filtering,
+ * external sink fault isolation, and unconditional tear-loop silencing.
  */
+export interface AudioRouterOptions {
+    readonly enabled?: boolean;
+    readonly eventFilters?: Partial<Record<SfxEventName, boolean>>;
+    readonly maxConsecutiveErrors?: number;
+    readonly onSinkError?: (error: unknown, method: string, disabledSessionAudio: boolean) => void;
+}
+
+const DEFAULT_MAX_CONSECUTIVE_SINK_ERRORS = 5;
+
 export class AudioEventRouter {
     private readonly sink: ProceduralAudioInterface;
+    private enabled = true;
+    private readonly eventFilters: Record<SfxEventName, boolean>;
+    private readonly maxConsecutiveErrors: number;
+    private readonly onSinkError?: (error: unknown, method: string, disabledSessionAudio: boolean) => void;
+
     private reducedMotion = false;
     private ouchFiredForCurrentTear = false;
     private ripActive = false;
     private boundGeneration: number | null = null;
     private lastBurstGeneration = -1;
     private lastSwirlGeneration = -1;
+    private consecutiveErrorCount = 0;
+    private totalErrorCount = 0;
+    private faultDisabled = false;
 
-    constructor(sink: ProceduralAudioInterface) {
+    constructor(sink: ProceduralAudioInterface, options: AudioRouterOptions = {}) {
         this.sink = sink;
+        this.enabled = options.enabled ?? true;
+        this.maxConsecutiveErrors = Math.max(1, options.maxConsecutiveErrors ?? DEFAULT_MAX_CONSECUTIVE_SINK_ERRORS);
+        this.onSinkError = options.onSinkError;
+        this.eventFilters = {
+            packArrive: true,
+            grab: true,
+            ouch: true,
+            setRip: true,
+            relief: true,
+            boing: true,
+            burst: true,
+            shake: true,
+            swirl: true,
+            cardLand: true,
+            cardTease: true,
+            cardFlip: true,
+            cardHover: true,
+            click: true,
+        };
+        if (options.eventFilters) {
+            this.setEventFilters(options.eventFilters);
+        }
+    }
+
+    public setEnabled(enabled: boolean): void {
+        this.enabled = Boolean(enabled);
+        if (!this.enabled) {
+            this.stopAllSessionAudio();
+        }
+    }
+
+    public isEnabled(): boolean {
+        return this.enabled;
+    }
+
+    public setEventFilter(event: SfxEventName, enabled: boolean): void {
+        this.eventFilters[event] = Boolean(enabled);
+        if (event === 'setRip' && !this.eventFilters.setRip && this.ripActive) {
+            this.onStopRip();
+        }
+    }
+
+    public setEventFilters(filters: Partial<Record<SfxEventName, boolean>>): void {
+        for (let i = 0; i < ALL_SFX_EVENT_NAMES.length; i++) {
+            const name = ALL_SFX_EVENT_NAMES[i];
+            if (filters[name] !== undefined) {
+                this.eventFilters[name] = Boolean(filters[name]);
+            }
+        }
+        if (!this.eventFilters.setRip && this.ripActive) {
+            this.onStopRip();
+        }
+    }
+
+    public isEventEnabled(event: SfxEventName): boolean {
+        return this.enabled && !this.faultDisabled && this.eventFilters[event];
+    }
+
+    public getErrorCount(): number {
+        return this.totalErrorCount;
+    }
+
+    public isFaultDisabled(): boolean {
+        return this.faultDisabled;
+    }
+
+    private callSinkSafe(method: string, fn: () => void): void {
+        try {
+            fn();
+            this.consecutiveErrorCount = 0;
+        } catch (err) {
+            this.totalErrorCount++;
+            this.consecutiveErrorCount++;
+            const tripped = !this.faultDisabled && this.consecutiveErrorCount >= this.maxConsecutiveErrors;
+            if (tripped) {
+                this.faultDisabled = true;
+            }
+            this.onSinkError?.(err, method, tripped);
+        }
+    }
+
+    public unlock(): void {
+        if (!this.enabled || this.faultDisabled) return;
+        this.callSinkSafe('unlock', () => this.sink.unlock());
+    }
+
+    public setMuted(muted: boolean): void {
+        this.callSinkSafe('setMuted', () => this.sink.setMuted(muted));
+    }
+
+    public isMuted(): boolean {
+        try {
+            return this.sink.isMuted();
+        } catch {
+            return false;
+        }
+    }
+
+    public setMasterVolume(volume: number): void {
+        this.callSinkSafe('setMasterVolume', () => this.sink.setMasterVolume(volume));
+    }
+
+    public getMasterVolume(): number {
+        try {
+            return this.sink.getMasterVolume();
+        } catch {
+            return 0;
+        }
+    }
+
+    public getTelemetry(): AudioTelemetry {
+        try {
+            return this.sink.getTelemetry();
+        } catch {
+            return {
+                supported: false,
+                unlocked: false,
+                contextState: 'closed',
+                contextCreateCount: 0,
+                muted: true,
+                masterVolume: 0,
+                ripIntensity: 0,
+                activeVoiceCount: 0,
+                peakVoiceCount: 0,
+                droppedVoiceCount: 0,
+                totalCalls: 0,
+                callCounts: createEmptySfxCallCounts(),
+            };
+        }
     }
 
     public setReducedMotion(enabled: boolean): void {
@@ -153,7 +300,7 @@ export class AudioEventRouter {
     public stopAllSessionAudio(): void {
         this.onStopRip();
         this.ouchFiredForCurrentTear = false;
-        this.sink.stopActiveVoices?.();
+        this.callSinkSafe('stopActiveVoices', () => this.sink.stopActiveVoices?.());
     }
 
     private isStaleGeneration(generation?: number): boolean {
@@ -162,20 +309,22 @@ export class AudioEventRouter {
 
     public onPackArrive(generation?: number): void {
         if (this.isStaleGeneration(generation)) return;
-        if (this.reducedMotion) return;
-        this.sink.packArrive();
+        if (this.reducedMotion || !this.isEventEnabled('packArrive')) return;
+        this.callSinkSafe('packArrive', () => this.sink.packArrive());
     }
 
     public onPackGrabbed(generation?: number): void {
         if (this.isStaleGeneration(generation)) return;
-        this.sink.grab();
+        if (!this.isEventEnabled('grab')) return;
+        this.callSinkSafe('grab', () => this.sink.grab());
     }
 
     public onTearWinceStart(generation?: number): void {
         if (this.isStaleGeneration(generation)) return;
         if (this.ouchFiredForCurrentTear) return;
         this.ouchFiredForCurrentTear = true;
-        this.sink.ouch();
+        if (!this.isEventEnabled('ouch')) return;
+        this.callSinkSafe('ouch', () => this.sink.ouch());
     }
 
     public onTearProgressFrame(
@@ -187,21 +336,21 @@ export class AudioEventRouter {
         generation?: number,
     ): void {
         if (this.isStaleGeneration(generation)) return;
-        if (stageBeforeTear === 'idle' && !isPaused && isActivelyTearing) {
+        if (stageBeforeTear === 'idle' && !isPaused && isActivelyTearing && this.isEventEnabled('setRip')) {
             const intensity = computeRipIntensity(deltaProgress, rawDtSec);
             if (intensity > 0) {
                 this.ripActive = true;
-                this.sink.setRip(intensity);
+                this.callSinkSafe('setRip', () => this.sink.setRip(intensity));
             } else if (this.ripActive) {
                 this.ripActive = false;
-                this.sink.setRip(0);
+                this.callSinkSafe('setRip', () => this.sink.setRip(0));
             }
             return;
         }
 
         if (this.ripActive) {
             this.ripActive = false;
-            this.sink.setRip(0);
+            this.callSinkSafe('setRip', () => this.sink.setRip(0));
         }
     }
 
@@ -211,16 +360,19 @@ export class AudioEventRouter {
         this.ouchFiredForCurrentTear = false;
         if (isPartialSettle) {
             if (wasWincing) {
-                this.sink.relief();
-            } else {
-                this.sink.boing();
+                if (this.isEventEnabled('relief')) {
+                    this.callSinkSafe('relief', () => this.sink.relief());
+                }
+            } else if (this.isEventEnabled('boing')) {
+                this.callSinkSafe('boing', () => this.sink.boing());
             }
         }
     }
 
     public onStopRip(): void {
         this.ripActive = false;
-        this.sink.setRip(0);
+        // Unconditional stop-rip forwarding: never suppressed by event filter or enabled flag
+        this.callSinkSafe('setRip', () => this.sink.setRip(0));
     }
 
     public onPackOpened(openingGeneration: number, isGodPack: boolean): void {
@@ -229,25 +381,28 @@ export class AudioEventRouter {
         this.onStopRip();
         this.ouchFiredForCurrentTear = false;
         this.lastBurstGeneration = openingGeneration;
-        this.sink.burst(isGodPack);
+        if (!this.isEventEnabled('burst')) return;
+        this.callSinkSafe('burst', () => this.sink.burst(isGodPack));
     }
 
     public onOrbitStarted(openingGeneration: number, durationSec: number): void {
         if (this.isStaleGeneration(openingGeneration)) return;
         if (openingGeneration <= this.lastSwirlGeneration) return;
         this.lastSwirlGeneration = openingGeneration;
-        if (this.reducedMotion) return;
-        this.sink.swirl(durationSec);
+        if (this.reducedMotion || !this.isEventEnabled('swirl')) return;
+        this.callSinkSafe('swirl', () => this.sink.swirl(durationSec));
     }
 
     public onShakePeek(maxRank: number, generation?: number): void {
         if (this.isStaleGeneration(generation)) return;
-        this.sink.shake(maxRank);
+        if (!this.isEventEnabled('shake')) return;
+        this.callSinkSafe('shake', () => this.sink.shake(maxRank));
     }
 
     public onCardLanded(slot: number, generation?: number): void {
         if (this.isStaleGeneration(generation)) return;
-        this.sink.cardLand(slot);
+        if (!this.isEventEnabled('cardLand')) return;
+        this.callSinkSafe('cardLand', () => this.sink.cardLand(slot));
     }
 
     public onCardHoverChanged(
@@ -260,19 +415,23 @@ export class AudioEventRouter {
         if (this.isStaleGeneration(generation)) return;
         if (!hovered) return;
         if (!revealed && RARITY_META[rarity].rank >= 2) {
-            this.sink.cardTease(rarity, slot);
-        } else {
-            this.sink.cardHover(slot);
+            if (this.isEventEnabled('cardTease')) {
+                this.callSinkSafe('cardTease', () => this.sink.cardTease(rarity, slot));
+            }
+        } else if (this.isEventEnabled('cardHover')) {
+            this.callSinkSafe('cardHover', () => this.sink.cardHover(slot));
         }
     }
 
     public onCardRevealed(rarity: CardRarity, slot: number, generation?: number): void {
         if (this.isStaleGeneration(generation)) return;
-        this.sink.cardFlip(rarity, slot);
+        if (!this.isEventEnabled('cardFlip')) return;
+        this.callSinkSafe('cardFlip', () => this.sink.cardFlip(rarity, slot));
     }
 
     public onUiClick(): void {
-        this.sink.click();
+        if (!this.isEventEnabled('click')) return;
+        this.callSinkSafe('click', () => this.sink.click());
     }
 
     public onResetForNewPack(nextGeneration?: number): void {

@@ -126,6 +126,13 @@ function sampleShakeKeyframes(keyframes: readonly ShakeKeyframe[], p: number, ou
     out[1] = 0;
 }
 
+export interface StageImpactConfig {
+    readonly shakeEnabled?: boolean;
+    readonly shakeAmplitudeScale?: number;
+    readonly flashEnabled?: boolean;
+    readonly flashIntensity?: number;
+}
+
 export class StageImpactController {
     private shakeKind: StageImpactKind = 'none';
     private flareKind: StageImpactKind = 'none';
@@ -134,8 +141,35 @@ export class StageImpactController {
     private flareElapsedSec = 0;
     private flareDurationSec = 0;
     private reducedMotion = false;
+    private shakeEnabled = true;
+    private shakeAmplitudeScale = 1;
+    private flashEnabled = true;
+    private flashIntensity = 1;
     private impactTriggerCount = 0;
     private readonly tmpOffset: [number, number] = [0, 0];
+
+    public setConfig(cfg?: StageImpactConfig): void {
+        this.shakeEnabled = cfg?.shakeEnabled ?? true;
+        this.shakeAmplitudeScale =
+            cfg?.shakeAmplitudeScale !== undefined && Number.isFinite(cfg.shakeAmplitudeScale)
+                ? Math.max(0, Math.min(2, cfg.shakeAmplitudeScale))
+                : 1;
+        this.flashEnabled = cfg?.flashEnabled ?? true;
+        this.flashIntensity =
+            cfg?.flashIntensity !== undefined && Number.isFinite(cfg.flashIntensity)
+                ? Math.max(0, Math.min(2, cfg.flashIntensity))
+                : 1;
+        if (!this.shakeEnabled || this.shakeAmplitudeScale <= 0) {
+            this.shakeKind = 'none';
+            this.shakeElapsedSec = 0;
+            this.shakeDurationSec = 0;
+        }
+        if (!this.flashEnabled || this.flashIntensity <= 0) {
+            this.flareKind = 'none';
+            this.flareElapsedSec = 0;
+            this.flareDurationSec = 0;
+        }
+    }
 
     public setReducedMotion(enabled: boolean): void {
         this.reducedMotion = enabled;
@@ -164,12 +198,30 @@ export class StageImpactController {
             return false;
         }
 
-        this.shakeKind = kind;
-        this.flareKind = kind;
-        this.shakeElapsedSec = 0;
-        this.flareElapsedSec = 0;
-        this.shakeDurationSec = kind === 'secret' ? SECRET_SHAKE_DURATION_SEC : ULTRA_SHAKE_DURATION_SEC;
-        this.flareDurationSec = kind === 'secret' ? SECRET_FLARE_DURATION_SEC : ULTRA_FLARE_DURATION_SEC;
+        const wantShake = this.shakeEnabled && this.shakeAmplitudeScale > 0;
+        const wantFlash = this.flashEnabled && this.flashIntensity > 0;
+        if (!wantShake && !wantFlash) {
+            return false;
+        }
+
+        if (wantShake) {
+            this.shakeKind = kind;
+            this.shakeElapsedSec = 0;
+            this.shakeDurationSec = kind === 'secret' ? SECRET_SHAKE_DURATION_SEC : ULTRA_SHAKE_DURATION_SEC;
+        } else {
+            this.shakeKind = 'none';
+            this.shakeElapsedSec = 0;
+            this.shakeDurationSec = 0;
+        }
+        if (wantFlash) {
+            this.flareKind = kind;
+            this.flareElapsedSec = 0;
+            this.flareDurationSec = kind === 'secret' ? SECRET_FLARE_DURATION_SEC : ULTRA_FLARE_DURATION_SEC;
+        } else {
+            this.flareKind = 'none';
+            this.flareElapsedSec = 0;
+            this.flareDurationSec = 0;
+        }
         this.impactTriggerCount++;
         return true;
     }
@@ -223,8 +275,18 @@ export class StageImpactController {
             impactTriggerCount: 0,
         },
     ): StageImpactFrame {
-        const shakeActive = !this.reducedMotion && this.shakeKind !== 'none' && this.shakeDurationSec > 0;
-        const flareActive = !this.reducedMotion && this.flareKind !== 'none' && this.flareDurationSec > 0;
+        const shakeActive =
+            !this.reducedMotion &&
+            this.shakeEnabled &&
+            this.shakeAmplitudeScale > 0 &&
+            this.shakeKind !== 'none' &&
+            this.shakeDurationSec > 0;
+        const flareActive =
+            !this.reducedMotion &&
+            this.flashEnabled &&
+            this.flashIntensity > 0 &&
+            this.flareKind !== 'none' &&
+            this.flareDurationSec > 0;
 
         let shakeXCss = 0;
         let shakeYCss = 0;
@@ -232,15 +294,15 @@ export class StageImpactController {
             const p = this.shakeElapsedSec / this.shakeDurationSec;
             const table = this.shakeKind === 'secret' ? SECRET_SHAKE_KEYFRAMES : ULTRA_SHAKE_KEYFRAMES;
             sampleShakeKeyframes(table, p, this.tmpOffset);
-            shakeXCss = this.tmpOffset[0];
-            shakeYCss = this.tmpOffset[1];
+            shakeXCss = this.tmpOffset[0] * this.shakeAmplitudeScale;
+            shakeYCss = this.tmpOffset[1] * this.shakeAmplitudeScale;
         }
 
         let flareOpacity = 0;
         if (flareActive) {
             const p = this.flareElapsedSec / this.flareDurationSec;
             const eased = solveCubicBezierEaseOut(p);
-            flareOpacity = Math.max(0, FLARE_PEAK_OPACITY * (1 - eased));
+            flareOpacity = Math.min(1, Math.max(0, FLARE_PEAK_OPACITY * this.flashIntensity * (1 - eased)));
         }
 
         out.shakeKind = shakeActive ? this.shakeKind : 'none';

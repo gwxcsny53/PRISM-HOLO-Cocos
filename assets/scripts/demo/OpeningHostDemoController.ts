@@ -35,7 +35,22 @@ import {
     CompositeOpeningAssetProvider,
     type OpeningAssetCustomLoader,
 } from '../cocos/opening/OpeningAssetProvider';
-import { PrismPackOpeningComponent } from '../cocos/opening/PrismPackOpeningComponent';
+import type { OpeningPresentationConfig } from '../core/opening/OpeningPresentationConfig';
+import {
+    type OpeningHostInputAdapter,
+    type OpeningTestFaultHooks,
+    PrismPackOpeningComponent,
+} from '../cocos/opening/PrismPackOpeningComponent';
+import {
+    DemoCustomAudioSink,
+    MINIMAL_OPENING_PRESENTATION,
+    VERDANT_RELIC_CATALOG,
+    type VerdantPresentationVariant,
+    type VerdantRelicAssetBundle,
+    createVerdantAssetBundle,
+    createVerdantPackRequest,
+    createVerdantPresentationConfig,
+} from './VerdantRelicTheme';
 
 const { ccclass, property } = _decorator;
 
@@ -94,6 +109,30 @@ export interface HostDemoDebugBridge {
     };
     testReentrantCloseOnReveal: () => Promise<{ closedInsideCallback: boolean; finalState: string }>;
     reinstantiateOpening: () => Promise<boolean>;
+    reinstantiateWithOptions: (opts?: {
+        variant?: 'default' | VerdantPresentationVariant | 'external-audio' | 'host-input-preserved-pause' | 'god-verdant';
+        presentation?: OpeningPresentationConfig;
+        useExternalAudio?: boolean;
+        useHostInput?: boolean;
+        faultHooks?: OpeningTestFaultHooks | null;
+    }) => Promise<{ ok: boolean; error?: OpeningError }>;
+    playVerdantPreset: (
+        variant?: VerdantPresentationVariant | 'god-verdant',
+    ) => Promise<{ ok: boolean; error?: OpeningError }>;
+    getExternalAudioTelemetry: () => (ReturnType<DemoCustomAudioSink['getTelemetry']> & {
+        callsCount: number;
+        recentMethods: string[];
+    }) | null;
+    getHostInputCounters: () => {
+        suspendCount: number;
+        resumeCount: number;
+        tokens: string[];
+        hostInputEnabled: boolean;
+    };
+    setOpeningTestFaultHooks: (hooks: OpeningTestFaultHooks | null) => void;
+    testInvalidPresentation: (
+        badConfig: unknown,
+    ) => Promise<{ ok: boolean; error?: OpeningError; destroyedAfterFail: boolean }>;
     closeOpening: () => boolean;
     cancelOpening: (reason?: string) => boolean;
     revealAllOpening: () => boolean;
@@ -219,9 +258,14 @@ export class OpeningHostDemoController extends Component {
 
     private customEmblemTex: Texture2D | null = null;
     private customMochiOverrideTex: Texture2D | null = null;
+    private verdantBundle: VerdantRelicAssetBundle | null = null;
     private failingPathForTest: string | null = null;
     private useMochiOverride = false;
     private customAssetProvider: CompositeOpeningAssetProvider | null = null;
+    private externalAudioSink: DemoCustomAudioSink | null = null;
+    private hostInputSuspendCount = 0;
+    private hostInputResumeCount = 0;
+    private readonly hostInputTokens: string[] = [];
 
     private hostCounter = 0;
     private hostKeyPressCount = 0;
@@ -275,8 +319,12 @@ export class OpeningHostDemoController extends Component {
         window.removeEventListener('keydown', this.onHostKeyDown);
 
         this.disposeCurrentOpening();
+        this.externalAudioSink?.destroy();
+        this.externalAudioSink = null;
         this.customAssetProvider?.release?.();
         this.customAssetProvider = null;
+        this.verdantBundle?.dispose();
+        this.verdantBundle = null;
         this.customEmblemTex?.destroy();
         this.customEmblemTex = null;
         this.customMochiOverrideTex?.destroy();
@@ -306,6 +354,7 @@ export class OpeningHostDemoController extends Component {
     private prepareCustomProviders(): void {
         this.customEmblemTex = createProgrammaticEmblemTexture('#1d6d4e', '#ffd466', '★');
         this.customMochiOverrideTex = createProgrammaticEmblemTexture('#62298a', '#82e8ff', 'M2');
+        this.verdantBundle = createVerdantAssetBundle();
 
         const self = this;
         const customLoader: OpeningAssetCustomLoader = {
@@ -321,6 +370,7 @@ export class OpeningHostDemoController extends Component {
             textures: {
                 'textures/custom/host-emblem/texture': this.customEmblemTex,
                 'textures/custom/mochi-override/texture': this.customMochiOverrideTex,
+                ...this.verdantBundle.textures,
             },
             customLoader,
         });
@@ -348,12 +398,19 @@ export class OpeningHostDemoController extends Component {
                     '#b085ff',
                 );
             }
-            return DEFAULT_CARD_CATALOG_PROVIDER.findCardById(id);
+            return VERDANT_RELIC_CATALOG.findCardById(id) ?? DEFAULT_CARD_CATALOG_PROVIDER.findCardById(id);
         },
     };
 
-    private async instantiateAndInitOpening(): Promise<boolean> {
+    private async instantiateAndInitOpening(opts?: {
+        presentation?: OpeningPresentationConfig;
+        useExternalAudio?: boolean;
+        useHostInput?: boolean;
+        faultHooks?: OpeningTestFaultHooks | null;
+    }): Promise<boolean> {
         this.disposeCurrentOpening();
+        this.externalAudioSink?.destroy();
+        this.externalAudioSink = null;
         if (!this.openingPrefab) {
             throw new Error('OpeningHostDemoController requires openingPrefab reference');
         }
@@ -365,6 +422,10 @@ export class OpeningHostDemoController extends Component {
         if (!comp) {
             node.destroy();
             throw new Error('PrismPackOpening.prefab missing PrismPackOpeningComponent');
+        }
+
+        if (opts?.faultHooks) {
+            comp.setTestFaultInjector(opts.faultHooks);
         }
 
         this.openingNode = node;
@@ -392,12 +453,38 @@ export class OpeningHostDemoController extends Component {
             this.refreshHostUi();
         });
 
+        let audioSink: DemoCustomAudioSink | undefined;
+        if (opts?.useExternalAudio) {
+            audioSink = new DemoCustomAudioSink(false);
+            this.externalAudioSink = audioSink;
+        }
+
+        let hostInput: OpeningHostInputAdapter | undefined;
+        if (opts?.useHostInput) {
+            const self = this;
+            hostInput = {
+                suspend(token: string): void {
+                    self.hostInputSuspendCount += 1;
+                    self.hostInputTokens.push(`suspend:${token}`);
+                    self.hostInputEnabled = false;
+                },
+                resume(token: string): void {
+                    self.hostInputResumeCount += 1;
+                    self.hostInputTokens.push(`resume:${token}`);
+                    self.hostInputEnabled = true;
+                },
+            };
+        }
+
         await comp.initialize({
             catalog: this.customCatalog,
             assets: this.customAssetProvider ?? undefined,
             audioEnabled: true,
             showDefaultHud: true,
             brandCopyMode: 'host',
+            presentation: opts?.presentation,
+            audioSink,
+            hostInput,
         });
         this.refreshHostUi();
         return true;
@@ -602,6 +689,46 @@ export class OpeningHostDemoController extends Component {
         return this.playRequestInternal(req);
     }
 
+    private async playVerdantPreset(
+        variant: VerdantPresentationVariant | 'god-verdant' = 'verdant-artwork',
+    ): Promise<{ ok: boolean; error?: OpeningError }> {
+        const configVariant: VerdantPresentationVariant =
+            variant === 'god-verdant' ? 'verdant-artwork' : variant;
+        const presentation = createVerdantPresentationConfig(configVariant);
+        const initOk = await this.instantiateAndInitOpening({ presentation });
+        if (!initOk || !this.opening) {
+            return {
+                ok: false,
+                error: { code: 'NOT_INITIALIZED', phase: 'initialize', message: 'Failed to initialize Verdant preset' },
+            };
+        }
+        this.clearHostMountedOverlayHud();
+        const seq = this.requestSeq++;
+        if (configVariant === 'minimal') {
+            return this.playRequestInternal({
+                packId: `minimal-${seq}`,
+                themeId: 'CBL-01',
+                isGodPack: false,
+                cards: [
+                    { cardId: 'mochi' },
+                    { cardId: 'voxel' },
+                    { cardId: 'blaze' },
+                    { cardId: 'helios' },
+                    { cardId: 'astral' },
+                ],
+            });
+        }
+        const req = createVerdantPackRequest(`verdant-${variant}-${seq}`);
+        if (variant === 'god-verdant') {
+            return this.playRequestInternal({
+                ...req,
+                isGodPack: true,
+                playAwakening: true,
+            });
+        }
+        return this.playRequestInternal(req);
+    }
+
     private async playRequestInternal(
         req: PackOpeningRequest,
     ): Promise<{ ok: boolean; error?: OpeningError }> {
@@ -687,6 +814,8 @@ export class OpeningHostDemoController extends Component {
             ['InvalidBtn', -135, -14, 150, '6. Invalid Request', () => void this.triggerInvalidScenario()],
             ['AssetFailBtn', 30, -14, 150, '7. Asset Fail', () => void this.triggerAssetFailureScenario()],
             ['ReinstantiateBtn', 200, -14, 170, '8. Re-Instantiate', () => void this.instantiateAndInitOpening()],
+            ['VerdantPresetBtn', -210, -56, 175, '9. Verdant Theme', () => void this.playVerdantPreset('verdant-artwork')],
+            ['MinimalPresetBtn', -20, -56, 175, '0. Minimal Mode', () => void this.playVerdantPreset('minimal')],
         ];
         for (const [name, x, y, width, label, cb] of buttons) {
             this.makeButton(btnBar, name, x, y, width, 34, label, uiLayer, cb);
@@ -941,6 +1070,83 @@ export class OpeningHostDemoController extends Component {
                 };
             },
             reinstantiateOpening: () => self.instantiateAndInitOpening(),
+            reinstantiateWithOptions: async (opts) => {
+                try {
+                    let presentation = opts?.presentation;
+                    let useExternalAudio = opts?.useExternalAudio ?? false;
+                    let useHostInput = opts?.useHostInput ?? false;
+                    if (!presentation && opts?.variant && opts.variant !== 'default') {
+                        if (opts.variant === 'external-audio') {
+                            useExternalAudio = true;
+                            presentation = createVerdantPresentationConfig('verdant-artwork');
+                        } else if (opts.variant === 'host-input-preserved-pause') {
+                            useHostInput = true;
+                        } else if (opts.variant === 'god-verdant') {
+                            presentation = createVerdantPresentationConfig('verdant-artwork');
+                        } else {
+                            presentation = createVerdantPresentationConfig(opts.variant);
+                        }
+                    }
+                    await self.instantiateAndInitOpening({
+                        presentation,
+                        useExternalAudio,
+                        useHostInput,
+                        faultHooks: opts?.faultHooks,
+                    });
+                    return { ok: true };
+                } catch (err) {
+                    const openingErr: OpeningError =
+                        err instanceof OpeningErrorException
+                            ? err.openingError
+                            : {
+                                  code: 'INTERNAL_ERROR',
+                                  phase: 'initialize',
+                                  message: err instanceof Error ? err.message : String(err),
+                              };
+                    self.lastError = openingErr;
+                    return { ok: false, error: openingErr };
+                }
+            },
+            playVerdantPreset: async (variant = 'verdant-artwork') => self.playVerdantPreset(variant),
+            getExternalAudioTelemetry: () => {
+                if (!self.externalAudioSink) return null;
+                return {
+                    ...self.externalAudioSink.getTelemetry(),
+                    callsCount: self.externalAudioSink.calls.length,
+                    recentMethods: self.externalAudioSink.calls.slice(-20).map((c) => c.method),
+                };
+            },
+            getHostInputCounters: () => ({
+                suspendCount: self.hostInputSuspendCount,
+                resumeCount: self.hostInputResumeCount,
+                tokens: self.hostInputTokens.slice(-20),
+                hostInputEnabled: self.hostInputEnabled,
+            }),
+            setOpeningTestFaultHooks: (hooks) => {
+                self.opening?.setTestFaultInjector(hooks);
+            },
+            testInvalidPresentation: async (badConfig) => {
+                try {
+                    await self.instantiateAndInitOpening({
+                        presentation: badConfig as OpeningPresentationConfig,
+                    });
+                    return { ok: true, destroyedAfterFail: false };
+                } catch (err) {
+                    const openingErr: OpeningError =
+                        err instanceof OpeningErrorException
+                            ? err.openingError
+                            : {
+                                  code: 'INTERNAL_ERROR',
+                                  phase: 'initialize',
+                                  message: err instanceof Error ? err.message : String(err),
+                              };
+                    return {
+                        ok: false,
+                        error: openingErr,
+                        destroyedAfterFail: !self.opening || self.opening.getState() === 'uninitialized',
+                    };
+                }
+            },
             closeOpening: () => {
                 if (!self.opening) return false;
                 self.opening.close();

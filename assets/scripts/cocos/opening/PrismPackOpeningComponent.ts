@@ -30,6 +30,7 @@ import {
 import {
     AudioEventRouter,
     type AudioTelemetry,
+    type ProceduralAudioInterface,
     type SfxEventName,
 } from '../../core/audio/AudioEventTypes';
 import { DEFAULT_MASTER_VOLUME } from '../../core/audio/AudioSfxMath';
@@ -58,8 +59,15 @@ import { PullBannerController, type PullBannerFrame } from '../../core/effects/P
 import { RibbonJetController } from '../../core/effects/RibbonJetController';
 import { StageImpactController, type StageImpactFrame } from '../../core/effects/StageImpactController';
 import {
+    type OpeningPresentationConfig,
+    type ResolvedOpeningPresentationConfig,
+    createDefaultOpeningPresentationConfig,
+    validateAndResolvePresentationConfig,
+} from '../../core/opening/OpeningPresentationConfig';
+import {
     DEFAULT_CARD_CATALOG_PROVIDER,
     areAllEntriesHighRarity,
+    resolvePackTheme,
     validateAndBuildPackOpeningData,
 } from '../../core/opening/PackOpeningRequest';
 import {
@@ -88,6 +96,7 @@ import {
     ProceduralAudioManager,
 } from '../audio/ProceduralAudioManager';
 import { CardPrintBuilder } from '../card/CardPrintBuilder';
+import { extractCanvasDrawable } from '../pack/PackPrintBuilder';
 import { OpeningParticleView, PARTICLE_RENDER_LAYER } from '../effects/OpeningParticleView';
 import { RibbonJetView, type RibbonLayerDebugMode } from '../effects/RibbonJetView';
 import { StageFeedbackView } from '../effects/StageFeedbackView';
@@ -114,15 +123,30 @@ export interface OpeningRenderConfig {
     readonly validateHostCameraConflicts?: boolean;
 }
 
+export interface OpeningHostInputAdapter {
+    suspend(token: string): void;
+    resume(token: string): void;
+}
+
+export interface OpeningTestFaultHooks {
+    failAfterCoreLoad?: boolean;
+    failInBuildSceneTree?: boolean;
+    failAfterLeaseBeforeActivate?: boolean;
+}
+
 export interface OpeningOptions {
     readonly catalog?: CardDefinitionProvider;
     readonly assets?: OpeningAssetProvider;
+    readonly presentation?: OpeningPresentationConfig;
+    readonly audioSink?: ProceduralAudioInterface;
+    readonly audioSinkFactory?: () => ProceduralAudioInterface;
+    readonly hostInput?: OpeningHostInputAdapter | null;
     readonly audioEnabled?: boolean;
     readonly initialMuted?: boolean;
     readonly masterVolume?: number;
     readonly reducedMotion?: boolean;
     readonly showDefaultHud?: boolean;
-    /** S4.1 supports full-screen exclusive `'modal'` mode. */
+    /** S4.1/S4.2 supports full-screen exclusive `'modal'` mode. */
     readonly inputMode?: 'modal';
     readonly renderConfig?: OpeningRenderConfig;
     /** `'host'` uses neutral pack branding without pull guarantees; `'demo'` retains legacy archive copy. */
@@ -161,6 +185,30 @@ export interface OpeningDiagnosticSnapshot {
         readonly uiLayer: number;
         readonly cameraPriorityBase: number;
     };
+    readonly presentation: {
+        readonly packMode: 'procedural' | 'artwork';
+        readonly cardBackMode: 'procedural' | 'artwork';
+        readonly mascotMode: 'default' | 'custom' | 'hidden';
+        readonly themeCount: number;
+        readonly defaultThemeId: string;
+        readonly tearMode: 'drag' | 'tap-to-open';
+        readonly autoReveal: 'common-none' | 'none' | 'all';
+        readonly ribbonEnabled: boolean;
+        readonly particlesEnabled: boolean;
+        readonly feedbackEnabled: boolean;
+        readonly audioEnabled: boolean;
+        readonly audioRouterErrors: number;
+        readonly audioFaultDisabled: boolean;
+        readonly hudButtons: {
+            readonly shake: boolean;
+            readonly revealAll: boolean;
+            readonly nextPack: boolean;
+            readonly close: boolean;
+            readonly mute: boolean;
+            readonly hint: boolean;
+            readonly themeBadge: boolean;
+        };
+    };
     readonly resources: SpreadResourceSummary | null;
     readonly audio: AudioTelemetry;
     readonly cards: readonly OpeningCardSnapshot[];
@@ -196,6 +244,74 @@ interface CoreAssetsBundle {
     readonly ribbonEff: EffectAsset;
     readonly particleEff: EffectAsset;
     readonly stageFeedbackEff: EffectAsset;
+    readonly customTextures: ReadonlyMap<string, Texture2D>;
+}
+
+function parseCssColorToCocos(colorStr: string | undefined, fallback: Color): Color {
+    if (!colorStr) return fallback.clone();
+    const s = colorStr.trim();
+    if (s.startsWith('#')) {
+        const hex = s.slice(1);
+        if (hex.length === 6) {
+            return new Color(
+                parseInt(hex.slice(0, 2), 16),
+                parseInt(hex.slice(2, 4), 16),
+                parseInt(hex.slice(4, 6), 16),
+                255,
+            );
+        }
+        if (hex.length === 3) {
+            return new Color(
+                parseInt(hex[0] + hex[0], 16),
+                parseInt(hex[1] + hex[1], 16),
+                parseInt(hex[2] + hex[2], 16),
+                255,
+            );
+        }
+    }
+    const m = /^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*([0-9.]+))?\s*\)$/i.exec(s);
+    if (m) {
+        return new Color(
+            Math.max(0, Math.min(255, Math.round(Number(m[1])))),
+            Math.max(0, Math.min(255, Math.round(Number(m[2])))),
+            Math.max(0, Math.min(255, Math.round(Number(m[3])))),
+            m[4] !== undefined ? Math.max(0, Math.min(255, Math.round(Number(m[4]) * 255))) : 255,
+        );
+    }
+    return fallback.clone();
+}
+
+function isValidAudioSink(sink: unknown): sink is ProceduralAudioInterface {
+    if (!sink || typeof sink !== 'object') return false;
+    const rec = sink as Record<string, unknown>;
+    const requiredFns = [
+        'unlock',
+        'setMuted',
+        'toggleMute',
+        'isMuted',
+        'setMasterVolume',
+        'getMasterVolume',
+        'packArrive',
+        'grab',
+        'ouch',
+        'setRip',
+        'relief',
+        'boing',
+        'burst',
+        'shake',
+        'swirl',
+        'cardLand',
+        'cardTease',
+        'cardFlip',
+        'cardHover',
+        'click',
+        'getTelemetry',
+        'destroy',
+    ];
+    for (let i = 0; i < requiredFns.length; i++) {
+        if (typeof rec[requiredFns[i]] !== 'function') return false;
+    }
+    return true;
 }
 
 function computeMaxTearY(contour: TearContour97): number {
@@ -272,6 +388,11 @@ export class PrismPackOpeningComponent extends Component {
     private brandCopyMode: 'host' | 'demo' = 'host';
     private missingTexturePolicy: 'error' | 'placeholder' = 'error';
     private showDefaultHud = true;
+    private presentation: ResolvedOpeningPresentationConfig = createDefaultOpeningPresentationConfig('host');
+    private hostInputAdapter: OpeningHostInputAdapter | null = null;
+    private suspendedHostToken: string | null = null;
+    private ownsAudioSink = true;
+    private testFaultHooks: OpeningTestFaultHooks | null = null;
     private renderConfig: ResolvedRenderConfig = {
         stage3DLayer: Layers.Enum.EDITOR,
         particleLayer: PARTICLE_RENDER_LAYER,
@@ -330,7 +451,8 @@ export class PrismPackOpeningComponent extends Component {
     private readonly stageImpact = new StageImpactController();
     private readonly pullBanner = new PullBannerController();
     private readonly packFeedback = new PackFeedbackController();
-    private audio: ProceduralAudioManager = new ProceduralAudioManager({ storage: null });
+    // Audio
+    private audio: ProceduralAudioInterface = new ProceduralAudioManager({ storage: null });
     private audioRouter: AudioEventRouter = new AudioEventRouter(this.audio);
 
     // Effect & timing state
@@ -364,6 +486,17 @@ export class PrismPackOpeningComponent extends Component {
     private lastUiW = 0;
     private lastUiH = 0;
 
+    // HUD colors & radius cached from presentation config
+    private hudColorTextPrimary = new Color(228, 234, 248, 255);
+    private hudColorTextSecondary = new Color(154, 168, 204, 255);
+    private hudColorBtnFill = new Color(22, 28, 52, 224);
+    private hudColorBtnBorder = new Color(138, 158, 224, 108);
+    private hudColorBtnText = new Color(240, 244, 255, 255);
+    private hudBtnRadius = 8;
+    private hudFontScale = 1;
+    private isDefaultHudColors = true;
+    private ownsBackdropTex = true;
+
     // Default HUD refs
     private titleLabel: Label | null = null;
     private stageSubLabel: Label | null = null;
@@ -376,6 +509,7 @@ export class PrismPackOpeningComponent extends Component {
     private flipAllBtnLabel: Label | null = null;
     private nextPackBtnNode: Node | null = null;
     private closeBtnNode: Node | null = null;
+    private muteToggleBtnNode: Node | null = null;
     private muteToggleBg: Graphics | null = null;
     private muteToggleLabel: Label | null = null;
     private readonly defaultUiTargets: OpeningUiTargetRef[] = [];
@@ -480,6 +614,11 @@ export class PrismPackOpeningComponent extends Component {
 
     /* ======================== Public Component API ======================== */
 
+    /** @internal Test-only fault injection hook for CFG-10 transactional rollback verification. */
+    public setTestFaultInjector(hooks: OpeningTestFaultHooks | null): void {
+        this.testFaultHooks = hooks;
+    }
+
     public async initialize(options: OpeningOptions = {}): Promise<void> {
         if (this.isDestroyed || this.session.state === 'disposed') {
             throw new OpeningErrorException({
@@ -499,6 +638,71 @@ export class PrismPackOpeningComponent extends Component {
 
         const token = ++this.initToken;
 
+        // 1. Validate presentation & option overrides BEFORE creating AudioContext, acquiring scope, or loading assets
+        if (options.audioSink && options.audioSinkFactory) {
+            const err: OpeningError = {
+                code: 'INVALID_CONFIG',
+                phase: 'initialize',
+                field: 'audioSinkFactory',
+                message: 'Provide either audioSink or audioSinkFactory, not both',
+            };
+            this.session.failInitialize(err);
+            throw new OpeningErrorException(err);
+        }
+        if (options.audioSink !== undefined && !isValidAudioSink(options.audioSink)) {
+            const err: OpeningError = {
+                code: 'INVALID_CONFIG',
+                phase: 'initialize',
+                field: 'audioSink',
+                message: 'audioSink must implement ProceduralAudioInterface',
+            };
+            this.session.failInitialize(err);
+            throw new OpeningErrorException(err);
+        }
+        if (options.audioSinkFactory !== undefined && typeof options.audioSinkFactory !== 'function') {
+            const err: OpeningError = {
+                code: 'INVALID_CONFIG',
+                phase: 'initialize',
+                field: 'audioSinkFactory',
+                message: 'audioSinkFactory must be a function',
+            };
+            this.session.failInitialize(err);
+            throw new OpeningErrorException(err);
+        }
+        if (
+            options.hostInput !== undefined &&
+            options.hostInput !== null &&
+            (typeof options.hostInput.suspend !== 'function' || typeof options.hostInput.resume !== 'function')
+        ) {
+            const err: OpeningError = {
+                code: 'INVALID_CONFIG',
+                phase: 'initialize',
+                field: 'hostInput',
+                message: 'hostInput must implement suspend(token) and resume(token)',
+            };
+            this.session.failInitialize(err);
+            throw new OpeningErrorException(err);
+        }
+
+        const systemReducedMotion =
+            typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+                ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+                : false;
+
+        const presRes = validateAndResolvePresentationConfig(options.presentation, {
+            audioEnabled: options.audioEnabled,
+            initialMuted: options.initialMuted,
+            masterVolume: options.masterVolume,
+            reducedMotion: options.reducedMotion,
+            showDefaultHud: options.showDefaultHud,
+            brandCopyMode: options.brandCopyMode,
+            systemReducedMotion,
+        });
+        if (!presRes.ok) {
+            this.session.failInitialize(presRes.error);
+            throw new OpeningErrorException(presRes.error);
+        }
+
         const rc: ResolvedRenderConfig = {
             stage3DLayer: options.renderConfig?.stage3DLayer ?? Layers.Enum.EDITOR,
             particleLayer: options.renderConfig?.particleLayer ?? PARTICLE_RENDER_LAYER,
@@ -513,53 +717,118 @@ export class PrismPackOpeningComponent extends Component {
             throw new OpeningErrorException(layerCheck.error);
         }
 
+        const cfg = presRes.config;
+        this.presentation = cfg;
         this.renderConfig = rc;
         this.catalog = options.catalog ?? DEFAULT_CARD_CATALOG_PROVIDER;
         this.brandCopyMode = options.brandCopyMode ?? 'host';
         this.missingTexturePolicy = options.missingTexturePolicy ?? 'error';
-        this.showDefaultHud = options.showDefaultHud ?? true;
+        this.showDefaultHud = cfg.hud.showDefaultHud;
+        this.hostInputAdapter = options.hostInput ?? null;
+        this.timeScale = cfg.motion.timeScale;
+        this.reducedMotion = cfg.motion.reducedMotion;
+        this.reducedMotionOverridden = cfg.motion.reducedMotionExplicit;
 
-        if (options.reducedMotion !== undefined) {
-            this.reducedMotion = Boolean(options.reducedMotion);
-            this.reducedMotionOverridden = true;
+        this.isDefaultHudColors =
+            cfg.hud.colors.textPrimary === '#e4eaf8' &&
+            cfg.hud.colors.textSecondary === '#9aa8cc' &&
+            cfg.hud.colors.buttonFill === 'rgba(22, 28, 52, 0.88)' &&
+            cfg.hud.colors.buttonBorder === 'rgba(138, 158, 224, 0.42)' &&
+            cfg.hud.colors.buttonText === '#f0f4ff';
+        if (this.isDefaultHudColors) {
+            this.hudColorTextPrimary = new Color(236, 244, 240, 245);
+            this.hudColorTextSecondary = new Color(200, 214, 206, 225);
+            this.hudColorBtnFill = new Color(20, 26, 23, 215);
+            this.hudColorBtnBorder = new Color(255, 255, 255, 72);
+            this.hudColorBtnText = Color.WHITE.clone();
         } else {
-            this.reducedMotionOverridden = false;
-            this.reducedMotion =
-                typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-                    ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
-                    : false;
+            this.hudColorTextPrimary = parseCssColorToCocos(cfg.hud.colors.textPrimary, new Color(236, 244, 240, 245));
+            this.hudColorTextSecondary = parseCssColorToCocos(cfg.hud.colors.textSecondary, new Color(200, 214, 206, 225));
+            this.hudColorBtnFill = parseCssColorToCocos(cfg.hud.colors.buttonFill, new Color(20, 26, 23, 215));
+            this.hudColorBtnBorder = parseCssColorToCocos(cfg.hud.colors.buttonBorder, new Color(255, 255, 255, 72));
+            this.hudColorBtnText = parseCssColorToCocos(cfg.hud.colors.buttonText, Color.WHITE);
         }
-
-        this.audio.destroy();
-        this.audio = new ProceduralAudioManager({
-            enabled: options.audioEnabled ?? true,
-            initialMuted: options.initialMuted,
-            masterVolume: options.masterVolume ?? DEFAULT_MASTER_VOLUME,
-            storage: options.audioStorage ?? null,
-        });
-        this.audioRouter = new AudioEventRouter(this.audio);
-        this.syncReducedMotionToSubsystems();
-
-        if (this.ownsAssetProvider && this.assetProvider) {
-            this.assetProvider.release?.();
-        }
-        if (options.assets) {
-            this.assetProvider = options.assets;
-            this.ownsAssetProvider = false;
-        } else {
-            this.assetProvider = new ResourcesOpeningAssetProvider();
-            this.ownsAssetProvider = true;
-        }
-
-        this.wireCoreControllerCallbacks();
-
-        if (!this.scopeAcquired) {
-            CardPrintBuilder.acquireSharedScope();
-            this.scopeAcquired = true;
-        }
+        this.hudBtnRadius = cfg.hud.buttonRadius;
+        this.hudFontScale = cfg.hud.fontSizeScale;
 
         try {
-            const coreAssets = await this.loadCoreAssets(this.assetProvider);
+            if (this.ownsAudioSink) {
+                this.audio.destroy();
+            }
+            if (options.audioSink) {
+                this.audio = options.audioSink;
+                this.ownsAudioSink = false;
+            } else if (options.audioSinkFactory) {
+                const created = options.audioSinkFactory();
+                if (!isValidAudioSink(created)) {
+                    throw new OpeningErrorException({
+                        code: 'INVALID_CONFIG',
+                        phase: 'initialize',
+                        field: 'audioSinkFactory',
+                        message: 'audioSinkFactory returned an invalid ProceduralAudioInterface',
+                    });
+                }
+                this.audio = created;
+                this.ownsAudioSink = true;
+            } else {
+                this.audio = new ProceduralAudioManager({
+                    enabled: cfg.audio.enabled,
+                    initialMuted: cfg.audio.initialMuted,
+                    masterVolume: cfg.audio.masterVolume,
+                    storage: options.audioStorage ?? null,
+                });
+                this.ownsAudioSink = true;
+            }
+
+            let errorLoggedOnce = false;
+            this.audioRouter = new AudioEventRouter(this.audio, {
+                enabled: cfg.audio.enabled,
+                eventFilters: cfg.audio.events,
+                onSinkError: (err, method, disabledSessionAudio) => {
+                    if (!errorLoggedOnce || disabledSessionAudio) {
+                        errorLoggedOnce = true;
+                        console.warn(
+                            `[PrismPackOpeningComponent:${this.componentId}] Audio sink error in ${method}${
+                                disabledSessionAudio ? ' (session audio disabled after repeated errors)' : ''
+                            }:`,
+                            err,
+                        );
+                    }
+                },
+            });
+            if (options.audioSink || options.audioSinkFactory) {
+                if (options.initialMuted !== undefined || options.presentation?.audio?.initialMuted !== undefined) {
+                    this.audioRouter.setMuted(cfg.audio.initialMuted);
+                }
+                if (options.masterVolume !== undefined || options.presentation?.audio?.masterVolume !== undefined) {
+                    this.audioRouter.setMasterVolume(cfg.audio.masterVolume);
+                }
+            }
+
+            this.applyPresentationToSubsystems(cfg);
+
+            if (this.ownsAssetProvider && this.assetProvider) {
+                this.assetProvider.release?.();
+            }
+            if (options.assets) {
+                this.assetProvider = options.assets;
+                this.ownsAssetProvider = false;
+            } else {
+                this.assetProvider = new ResourcesOpeningAssetProvider();
+                this.ownsAssetProvider = true;
+            }
+
+            this.wireCoreControllerCallbacks();
+
+            if (!this.scopeAcquired) {
+                CardPrintBuilder.acquireSharedScope();
+                this.scopeAcquired = true;
+            }
+
+            const coreAssets = await this.loadCoreAssets(this.assetProvider, cfg);
+            if (this.testFaultHooks?.failAfterCoreLoad) {
+                throw new Error('Injected fault after core asset load');
+            }
             if (this.isDestroyed || token !== this.initToken || this.session.state !== 'initializing') {
                 throw new OpeningErrorException({
                     code: 'CANCELLED',
@@ -571,18 +840,17 @@ export class PrismPackOpeningComponent extends Component {
             this.setOverlayVisible(false);
             this.session.finishInitialize();
         } catch (err) {
+            this.rollbackFailedInitialize();
             if (this.isDestroyed) {
                 throw err;
-            }
-            if (this.scopeAcquired && !this.packView && !this.spreadView) {
-                CardPrintBuilder.releaseSharedScope();
-                this.scopeAcquired = false;
             }
             const openingErr: OpeningError =
                 err instanceof OpeningErrorException
                     ? err.openingError
                     : {
-                          code: 'ASSET_LOAD_FAILED',
+                          code: err instanceof Error && /asset|texture|effect/i.test(err.message)
+                              ? 'ASSET_LOAD_FAILED'
+                              : 'INTERNAL_ERROR',
                           phase: 'initialize',
                           message: err instanceof Error ? err.message : String(err),
                       };
@@ -601,6 +869,8 @@ export class PrismPackOpeningComponent extends Component {
         const validated = validateAndBuildPackOpeningData(request, {
             catalog: this.catalog,
             sessionId,
+            themes: this.presentation.pack.themes,
+            defaultThemeId: this.presentation.pack.defaultThemeId,
         });
         if (!validated.ok) {
             this.session.emitNonSessionError(validated.error);
@@ -633,7 +903,19 @@ export class PrismPackOpeningComponent extends Component {
         const fullArtMap = new Map<string, Texture2D>();
         const failedPaths: string[] = [];
 
-        const provider = this.assetProvider!;
+        const provider = this.assetProvider;
+        if (!provider) {
+            const err: OpeningError = {
+                code: 'NOT_INITIALIZED',
+                phase: 'prepare',
+                message: 'Asset provider is unavailable',
+                sessionId,
+                packId: validated.data.id,
+            };
+            this.session.failSession(err, false);
+            throw new OpeningErrorException(err);
+        }
+
         const loadJobs: Array<Promise<void>> = [];
 
         for (let i = 0; i < charPaths.length; i++) {
@@ -701,46 +983,79 @@ export class PrismPackOpeningComponent extends Component {
             throw new OpeningErrorException(err);
         }
 
-        // Acquire exclusive modal input lease on GameCanvas before showing overlay
-        const leaseAcquire = this.inputAdapter.acquire(game.canvas, this.componentId, {
-            onPointerDown: this.onCanvasPointerDown,
-            onPointerMove: this.onWindowPointerMove,
-            onPointerUp: this.onWindowPointerUp,
-            onPointerCancel: this.onWindowPointerCancel,
-            onLostPointerCapture: this.onLostPointerCapture,
-            onWindowBlur: this.onWindowBlur,
-            onWindowResize: this.onWindowResize,
-            onWindowKeyDown: this.onWindowKeyDown,
-            onDocumentLeave: this.onDocumentLeave,
-            onVisibilityChange: this.onVisibilityChange,
-        });
-        if (!leaseAcquire.ok) {
-            const err: OpeningError = {
-                code: 'CANVAS_OCCUPIED',
-                phase: 'prepare',
-                message: `GameCanvas input lease acquired by another instance (${leaseAcquire.activeOwnerId})`,
-                sessionId,
-                packId: validated.data.id,
-            };
-            this.session.failSession(err, false);
-            throw new OpeningErrorException(err);
+        // Transactional lease acquisition, host input coordination, and view activation
+        try {
+            const leaseAcquire = this.inputAdapter.acquire(game.canvas, this.componentId, {
+                onPointerDown: this.onCanvasPointerDown,
+                onPointerMove: this.onWindowPointerMove,
+                onPointerUp: this.onWindowPointerUp,
+                onPointerCancel: this.onWindowPointerCancel,
+                onLostPointerCapture: this.onLostPointerCapture,
+                onWindowBlur: this.onWindowBlur,
+                onWindowResize: this.onWindowResize,
+                onWindowKeyDown: this.onWindowKeyDown,
+                onDocumentLeave: this.onDocumentLeave,
+                onVisibilityChange: this.onVisibilityChange,
+            });
+            if (!leaseAcquire.ok) {
+                throw new OpeningErrorException({
+                    code: 'CANVAS_OCCUPIED',
+                    phase: 'prepare',
+                    message: `GameCanvas input lease acquired by another instance (${leaseAcquire.activeOwnerId})`,
+                    sessionId,
+                    packId: validated.data.id,
+                });
+            }
+
+            this.suspendHostInput(sessionId);
+
+            if (this.testFaultHooks?.failAfterLeaseBeforeActivate) {
+                throw new Error('Injected fault after acquiring canvas lease before activating views');
+            }
+
+            this.activeCardsSnapshot = validated.cards;
+            this.activateSessionOnViews(
+                validated.data,
+                validated.themeIndex,
+                handle.openingGeneration,
+                charMap,
+                fullArtMap,
+            );
+
+            this.session.markPlaying(validated.themeCode, validated.data.isGodPack);
+            return handle;
+        } catch (err) {
+            const openingErr: OpeningError =
+                err instanceof OpeningErrorException
+                    ? err.openingError
+                    : {
+                          code: 'INTERNAL_ERROR',
+                          phase: 'play',
+                          message: err instanceof Error ? err.message : String(err),
+                          sessionId,
+                          packId: validated.data.id,
+                      };
+            try {
+                if (this.session.getActiveSessionId() === sessionId) {
+                    this.session.failSession(openingErr, false);
+                } else {
+                    this.session.emitNonSessionError(openingErr);
+                }
+            } finally {
+                // Belt-and-suspenders guarantee even if a subscriber/hook threw
+                this.resetSessionRuntimeState();
+                this.setOverlayVisible(false);
+                this.inputAdapter.release();
+                this.resumeHostInput(sessionId);
+                this.activeCardsSnapshot = [];
+            }
+            throw new OpeningErrorException(openingErr);
         }
-
-        this.activeCardsSnapshot = validated.cards;
-        this.activateSessionOnViews(
-            validated.data,
-            validated.themeIndex,
-            handle.openingGeneration,
-            charMap,
-            fullArtMap,
-        );
-
-        this.session.markPlaying(validated.themeCode, validated.data.isGodPack);
-        return handle;
     }
 
     public revealAll(): boolean {
         if (this.isDestroyed || this.session.state !== 'playing') return false;
+        if (!this.presentation.interaction.allowRevealAll) return false;
         const count = this.spread.triggerFlipAll();
         this.refreshUi();
         return count > 0;
@@ -750,6 +1065,7 @@ export class PrismPackOpeningComponent extends Component {
         if (this.isDestroyed || (this.session.state !== 'playing' && this.session.state !== 'completed')) {
             return false;
         }
+        if (!this.presentation.interaction.allowShake) return false;
         return this.triggerShakePackPeek('button');
     }
 
@@ -769,21 +1085,21 @@ export class PrismPackOpeningComponent extends Component {
     }
 
     public setMuted(muted: boolean): void {
-        this.audio.setMuted(muted);
+        this.audioRouter.setMuted(muted);
         this.refreshUi();
     }
 
     public isMuted(): boolean {
-        return this.audio.isMuted();
+        return this.audioRouter.isMuted();
     }
 
     public setMasterVolume(volume: number): void {
-        this.audio.setMasterVolume(volume);
+        this.audioRouter.setMasterVolume(volume);
         this.refreshUi();
     }
 
     public getMasterVolume(): number {
-        return this.audio.getMasterVolume();
+        return this.audioRouter.getMasterVolume();
     }
 
     public setReducedMotion(enabled: boolean): void {
@@ -819,59 +1135,18 @@ export class PrismPackOpeningComponent extends Component {
         this.prepareToken++;
         this.isDestroyed = true;
 
-        this.session.dispose();
-        this.inputAdapter.release();
+        try {
+            this.session.dispose();
+        } finally {
+            this.inputAdapter.release();
+            this.resumeHostInput();
+        }
         this.tearInteraction.reset();
         this.spreadInteraction.reset(this.spread);
 
-        this.spreadView?.destroy();
-        this.spreadView = null;
-        this.packView?.destroy();
-        this.packView = null;
-        this.ribbonView?.destroy();
-        this.ribbonView = null;
-        this.particleView?.destroy();
-        this.particleView = null;
-        this.stageFeedbackView?.destroy();
-        this.stageFeedbackView = null;
-        this.pullBannerView?.destroy();
-        this.pullBannerView = null;
-
-        this.particles.resetAll();
-        this.audioRouter.unbindSession();
-        this.audio.destroy();
-
-        this.shadowMesh?.destroy();
-        this.shadowMesh = null;
-        this.shadowMat?.destroy();
-        this.shadowMat = null;
-        this.shadowTex?.destroy();
-        this.shadowTex = null;
-
-        this.backdropMesh?.destroy();
-        this.backdropMesh = null;
-        this.backdropMat?.destroy();
-        this.backdropMat = null;
-        this.backdropTex?.destroy();
-        this.backdropTex = null;
-
-        if (this.scopeAcquired) {
-            CardPrintBuilder.releaseSharedScope();
-            this.scopeAcquired = false;
-        }
-
-        if (this.ownsAssetProvider && this.assetProvider) {
-            this.assetProvider.release?.();
-        }
-        this.assetProvider = null;
-
+        this.cleanupOwnedSceneAndResources();
         this.defaultUiTargets.length = 0;
         this.extraUiTargets.length = 0;
-
-        if (this.overlayRoot && this.overlayRoot.isValid) {
-            this.overlayRoot.destroy();
-        }
-        this.overlayRoot = null;
     }
 
     public subscribe(listener: OpeningEventListener): () => void {
@@ -915,8 +1190,25 @@ export class PrismPackOpeningComponent extends Component {
                 uiLayer: this.renderConfig.uiLayer,
                 cameraPriorityBase: this.renderConfig.cameraPriorityBase,
             },
+            presentation: {
+                mode: this.presentation.pack.mode,
+                packMode: this.presentation.pack.mode,
+                cardBackMode: this.presentation.card.back.mode,
+                mascotMode: this.presentation.pack.mascot.mode,
+                themeCount: this.presentation.pack.themes.length,
+                defaultThemeId: this.presentation.pack.defaultThemeId,
+                tearMode: this.presentation.interaction.tearMode,
+                autoReveal: this.presentation.interaction.autoReveal,
+                ribbonEnabled: this.ribbonEnabled,
+                particlesEnabled: this.particlesEnabled,
+                feedbackEnabled: this.feedbackEnabled,
+                audioEnabled: this.audioRouter.isEnabled(),
+                audioRouterErrors: this.audioRouter.getErrorCount(),
+                audioFaultDisabled: this.audioRouter.isFaultDisabled(),
+                hudButtons: { ...this.presentation.hud.buttons },
+            } as OpeningDiagnosticSnapshot['presentation'],
             resources: this.spreadView?.getResourceSummary() ?? null,
-            audio: this.audio.getTelemetry(),
+            audio: this.audioRouter.getTelemetry(),
             cards: this.activeCardsSnapshot,
             projectedCards: proj.cards,
             viewport: {
@@ -1334,6 +1626,7 @@ export class PrismPackOpeningComponent extends Component {
 
     /** @internal */
     public setTimeScale(scale: number): void {
+        if (typeof scale !== 'number' || !Number.isFinite(scale)) return;
         this.timeScale = Math.max(0.05, Math.min(4, scale));
     }
 
@@ -1400,7 +1693,7 @@ export class PrismPackOpeningComponent extends Component {
             return false;
         }
         this.spreadView.applyDeck(deck);
-        const themeIdx = deck.themeId === 'solar-gold' ? 1 : 2;
+        const themeIdx = this.resolveThemeIndex(deck.themeId);
         this.applyPackTheme(deck.isGodPack, themeIdx);
         this.particles.prepareForNewPack(
             this.spread.openingGeneration,
@@ -1409,7 +1702,7 @@ export class PrismPackOpeningComponent extends Component {
             this.reducedMotion,
             false,
         );
-        if (playAwakening && this.feedbackEnabled) {
+        if (playAwakening && this.presentation.interaction.allowAwakeningEffect && this.feedbackEnabled) {
             this.triggerSealedAwakeningVisuals(m);
             this.triggerShakePackPeek('awaken');
         }
@@ -1750,15 +2043,201 @@ export class PrismPackOpeningComponent extends Component {
         );
     }
 
+    private suspendHostInput(sessionId: string): void {
+        if (!this.hostInputAdapter) return;
+        this.suspendedHostToken = sessionId;
+        try {
+            this.hostInputAdapter.suspend(sessionId);
+        } catch (err) {
+            console.error(`[PrismPackOpeningComponent:${this.componentId}] hostInput.suspend threw:`, err);
+        }
+    }
+
+    private resumeHostInput(expectedToken?: string): void {
+        const token = this.suspendedHostToken;
+        if (!token) return;
+        if (expectedToken && token !== expectedToken) return;
+        this.suspendedHostToken = null;
+        if (!this.hostInputAdapter) return;
+        try {
+            this.hostInputAdapter.resume(token);
+        } catch (err) {
+            console.error(`[PrismPackOpeningComponent:${this.componentId}] hostInput.resume threw:`, err);
+        }
+    }
+
+    private applyPresentationToSubsystems(cfg: ResolvedOpeningPresentationConfig): void {
+        this.ribbonEnabled = cfg.effects.ribbon.enabled;
+        this.ribbonJet.setPalette(cfg.effects.ribbon.palette);
+        this.particles.setCustomization({
+            confettiEnabled: cfg.effects.confetti.enabled,
+            confettiNormalPalette: cfg.effects.confetti.normalPalette,
+            confettiGodPalette: cfg.effects.confetti.godPalette,
+            confettiCountScale: cfg.effects.confetti.countScale,
+            sparksEnabled: cfg.effects.sparks.enabled,
+            sparksPalette: cfg.effects.sparks.palette,
+            sparksCountScale: cfg.effects.sparks.countScale,
+            shockwaveEnabled: cfg.effects.shockwave.enabled,
+            shockwaveColorOverride: cfg.effects.shockwave.colorOverride,
+            shockwaveIntensity: cfg.effects.shockwave.intensity,
+        });
+        this.particlesEnabled =
+            (cfg.effects.confetti.enabled && cfg.effects.confetti.countScale > 0) ||
+            (cfg.effects.sparks.enabled && cfg.effects.sparks.countScale > 0) ||
+            (cfg.effects.shockwave.enabled && cfg.effects.shockwave.intensity > 0);
+
+        this.stageImpact.setConfig({
+            shakeEnabled: cfg.effects.stageShake.enabled,
+            shakeAmplitudeScale: cfg.effects.stageShake.amplitudeScale,
+            flashEnabled: cfg.effects.stageFlash.enabled,
+            flashIntensity: cfg.effects.stageFlash.intensity,
+        });
+
+        this.packFeedback.setConfig({
+            enabled: cfg.effects.packAura.enabled,
+            peekColors: cfg.effects.packAura.peekColors,
+            godColor: cfg.effects.packAura.godColor,
+            peekRarityLabels: cfg.hud.copy.peekRarityLabels,
+        });
+
+        this.pullBanner.setConfig({
+            enabled: cfg.effects.rarityBanner.enabled,
+            ultraKicker: cfg.hud.banner.ultraKicker,
+            ultraTitleTemplate: cfg.hud.banner.ultraTitleTemplate,
+            secretKicker: cfg.hud.banner.secretKicker,
+            secretTitleTemplate: cfg.hud.banner.secretTitleTemplate,
+            godKicker: cfg.hud.banner.godKicker,
+            godAllHighTitle: cfg.hud.banner.godAllHighTitle,
+            godMixedTitle: cfg.hud.banner.godMixedTitle,
+            variantLabels: cfg.hud.banner.variantLabels,
+            durationMs: cfg.hud.banner.durationMs,
+            godDurationMs: cfg.hud.banner.godDurationMs,
+        });
+
+        this.feedbackEnabled =
+            cfg.effects.stageShake.enabled ||
+            cfg.effects.stageFlash.enabled ||
+            cfg.effects.packAura.enabled ||
+            cfg.effects.rarityBanner.enabled;
+
+        this.spread.setAutoRevealMode(cfg.interaction.autoReveal);
+        this.spread.setAllowZoom(cfg.interaction.allowZoom);
+        this.spreadInteraction.setAllowSwipeReveal(cfg.interaction.allowSwipeReveal);
+        this.spreadInteraction.setAllowZoom(cfg.interaction.allowZoom);
+        this.tearInteraction.setTearMode(cfg.interaction.tearMode);
+        this.syncReducedMotionToSubsystems();
+    }
+
+    private rollbackFailedInitialize(): void {
+        this.cleanupOwnedSceneAndResources();
+        this.defaultUiTargets.length = 0;
+        this.extraUiTargets.length = 0;
+        this.titleLabel = null;
+        this.stageSubLabel = null;
+        this.hintLabel = null;
+        this.bottomHudNode = null;
+        this.bottomHudWidget = null;
+        this.bottomActionsNode = null;
+        this.shakePeekBtnNode = null;
+        this.flipAllBtnNode = null;
+        this.flipAllBtnLabel = null;
+        this.nextPackBtnNode = null;
+        this.closeBtnNode = null;
+        this.muteToggleBtnNode = null;
+        this.muteToggleBg = null;
+        this.muteToggleLabel = null;
+        this.ribbonDebugGfx = null;
+        this.particleDebugGfx = null;
+        this.stageCamera = null;
+        this.stageNode = null;
+        this.packRootAnchor = null;
+        this.cardsRootAnchor = null;
+        this.ribbonParentNode = null;
+        this.particleHostNode = null;
+        this.uiCanvasNode = null;
+        this.uiCanvasTransform = null;
+        this.uiCanvasComp = null;
+        this.uiCamera = null;
+        this.defaultHudRoot = null;
+        this.externalUiOverlaySlot = null;
+    }
+
+    private cleanupOwnedSceneAndResources(): void {
+        this.spreadView?.destroy();
+        this.spreadView = null;
+        this.packView?.destroy();
+        this.packView = null;
+        this.ribbonView?.destroy();
+        this.ribbonView = null;
+        this.particleView?.destroy();
+        this.particleView = null;
+        this.stageFeedbackView?.destroy();
+        this.stageFeedbackView = null;
+        this.pullBannerView?.destroy();
+        this.pullBannerView = null;
+
+        this.particles.resetAll();
+        this.audioRouter.unbindSession();
+        if (this.ownsAudioSink) {
+            try {
+                this.audio.destroy();
+            } catch {
+                // ignore sink destroy errors
+            }
+        }
+
+        this.shadowMesh?.destroy();
+        this.shadowMesh = null;
+        this.shadowMat?.destroy();
+        this.shadowMat = null;
+        this.shadowTex?.destroy();
+        this.shadowTex = null;
+
+        this.backdropMesh?.destroy();
+        this.backdropMesh = null;
+        this.backdropMat?.destroy();
+        this.backdropMat = null;
+        if (this.ownsBackdropTex) {
+            this.backdropTex?.destroy();
+        }
+        this.backdropTex = null;
+        this.ownsBackdropTex = true;
+
+        if (this.scopeAcquired) {
+            CardPrintBuilder.releaseSharedScope();
+            this.scopeAcquired = false;
+        }
+
+        if (this.ownsAssetProvider && this.assetProvider) {
+            this.assetProvider.release?.();
+        }
+        this.assetProvider = null;
+
+        if (this.overlayRoot && this.overlayRoot.isValid) {
+            this.overlayRoot.destroy();
+        }
+        this.overlayRoot = null;
+    }
+
     private onSessionTerminated(
         _reason: 'cancelled' | 'closed' | 'error' | 'disposed',
-        _sessionId: string,
+        sessionId: string,
         _detail?: string,
     ): void {
-        this.resetSessionRuntimeState();
-        this.setOverlayVisible(false);
-        this.inputAdapter.release();
-        this.activeCardsSnapshot = [];
+        try {
+            this.resetSessionRuntimeState();
+        } finally {
+            try {
+                this.setOverlayVisible(false);
+            } finally {
+                try {
+                    this.inputAdapter.release();
+                } finally {
+                    this.resumeHostInput(sessionId);
+                    this.activeCardsSnapshot = [];
+                }
+            }
+        }
     }
 
     private resetSessionRuntimeState(): void {
@@ -1913,10 +2392,14 @@ export class PrismPackOpeningComponent extends Component {
         return false;
     }
 
-    private async loadCoreAssets(provider: OpeningAssetProvider): Promise<CoreAssetsBundle> {
+    private async loadCoreAssets(
+        provider: OpeningAssetProvider,
+        cfg: ResolvedOpeningPresentationConfig,
+    ): Promise<CoreAssetsBundle> {
         const paths = CORE_OPENING_EFFECT_PATHS;
         const loadedEffects = new Map<string, EffectAsset>();
         let mascotTex: Texture2D | null = null;
+        const customTextures = new Map<string, Texture2D>();
         const failedResources: string[] = [];
 
         const jobs: Array<Promise<void>> = paths.map((p) =>
@@ -1930,16 +2413,58 @@ export class PrismPackOpeningComponent extends Component {
                 }),
         );
 
+        const mascotPath =
+            cfg.pack.mascot.mode === 'custom' && cfg.pack.mascot.imagePath
+                ? cfg.pack.mascot.imagePath
+                : CORE_MASCOT_TEXTURE_PATH;
+
         jobs.push(
             provider
-                .loadTexture(CORE_MASCOT_TEXTURE_PATH)
+                .loadTexture(mascotPath)
                 .then((tex) => {
-                    mascotTex = tex;
+                    if (tex && tex.isValid) {
+                        mascotTex = tex;
+                    } else {
+                        failedResources.push(mascotPath);
+                    }
                 })
                 .catch(() => {
-                    failedResources.push(CORE_MASCOT_TEXTURE_PATH);
+                    failedResources.push(mascotPath);
                 }),
         );
+
+        const optionalPaths = new Set<string>();
+        if (cfg.pack.logoResourcePath) optionalPaths.add(cfg.pack.logoResourcePath);
+        if (cfg.pack.mode === 'artwork') {
+            if (cfg.pack.frontArtworkPath) optionalPaths.add(cfg.pack.frontArtworkPath);
+            if (cfg.pack.backArtworkPath) optionalPaths.add(cfg.pack.backArtworkPath);
+            if (cfg.pack.topSealArtworkPath) optionalPaths.add(cfg.pack.topSealArtworkPath);
+            if (cfg.pack.bottomSealArtworkPath) optionalPaths.add(cfg.pack.bottomSealArtworkPath);
+        }
+        if (cfg.pack.mascot.ouchImagePath) optionalPaths.add(cfg.pack.mascot.ouchImagePath);
+        if (cfg.card.back.mode === 'artwork' && cfg.card.back.artworkPath) {
+            optionalPaths.add(cfg.card.back.artworkPath);
+        }
+        if (cfg.card.back.crestPath) optionalPaths.add(cfg.card.back.crestPath);
+        if (cfg.card.frame.overlayPath) optionalPaths.add(cfg.card.frame.overlayPath);
+        if (cfg.hud.stage.backgroundImagePath) optionalPaths.add(cfg.hud.stage.backgroundImagePath);
+
+        optionalPaths.forEach((p) => {
+            jobs.push(
+                provider
+                    .loadTexture(p)
+                    .then((tex) => {
+                        if (tex && tex.isValid) {
+                            customTextures.set(p, tex);
+                        } else {
+                            failedResources.push(p);
+                        }
+                    })
+                    .catch(() => {
+                        failedResources.push(p);
+                    }),
+            );
+        });
 
         await Promise.all(jobs);
 
@@ -1947,7 +2472,7 @@ export class PrismPackOpeningComponent extends Component {
             throw new OpeningErrorException({
                 code: 'ASSET_LOAD_FAILED',
                 phase: 'initialize',
-                message: `Failed to load required core assets: ${failedResources.join(', ')}`,
+                message: `Failed to load required assets: ${failedResources.join(', ')}`,
                 failedResources,
             });
         }
@@ -1965,6 +2490,7 @@ export class PrismPackOpeningComponent extends Component {
             ribbonEff: loadedEffects.get('effects/ribbon-jet')!,
             particleEff: loadedEffects.get('effects/opening-particles')!,
             stageFeedbackEff: loadedEffects.get('effects/stage-feedback')!,
+            customTextures,
         };
     }
 
@@ -1973,10 +2499,15 @@ export class PrismPackOpeningComponent extends Component {
             return;
         }
 
+        const cfg = this.presentation;
         const root = new Node('PrismOverlayRoot');
         root.parent = this.node;
         root.setWorldPosition(0, 0, 0);
         this.overlayRoot = root;
+
+        if (this.testFaultHooks?.failInBuildSceneTree) {
+            throw new Error('Injected fault inside buildOwnedSceneTree');
+        }
 
         // 1. Owned 3D Perspective Camera
         const camNode = new Node('OpeningStageCamera');
@@ -2023,15 +2554,48 @@ export class PrismPackOpeningComponent extends Component {
         particleHost.layer = this.renderConfig.particleLayer;
         this.particleHostNode = particleHost;
 
-        this.buildStageBackdrop(stageNode);
+        const stageBgTex = cfg.hud.stage.backgroundImagePath
+            ? assets.customTextures.get(cfg.hud.stage.backgroundImagePath) ?? null
+            : null;
+        this.buildStageBackdrop(stageNode, stageBgTex);
 
-        const initBrand = this.brandCopyMode === 'demo' ? PACK_BRAND : HOST_PACK_BRAND;
         this.packView = new PackView(packAnchor, {
             foilEffect: assets.foilEff,
             mascotEffect: assets.mascotEff,
             lipEffect: assets.lipEff,
             mascotTexture: assets.mascotTex,
-            brand: initBrand,
+            brand: cfg.pack.brand,
+            themes: cfg.pack.themes,
+            godPackTheme: cfg.pack.godPackTheme,
+            printStyle: {
+                mode: cfg.pack.mode,
+                logoTexture: cfg.pack.logoResourcePath ? assets.customTextures.get(cfg.pack.logoResourcePath) ?? null : null,
+                frontArtworkTexture: cfg.pack.frontArtworkPath
+                    ? assets.customTextures.get(cfg.pack.frontArtworkPath) ?? null
+                    : null,
+                backArtworkTexture: cfg.pack.backArtworkPath
+                    ? assets.customTextures.get(cfg.pack.backArtworkPath) ?? null
+                    : null,
+                topSealArtworkTexture: cfg.pack.topSealArtworkPath
+                    ? assets.customTextures.get(cfg.pack.topSealArtworkPath) ?? null
+                    : null,
+                bottomSealArtworkTexture: cfg.pack.bottomSealArtworkPath
+                    ? assets.customTextures.get(cfg.pack.bottomSealArtworkPath) ?? null
+                    : null,
+                artworkFit: cfg.pack.artworkFit,
+            },
+            foilIntensity: cfg.pack.foilIntensity,
+            mascot: {
+                mode: cfg.pack.mascot.mode,
+                rigged: cfg.pack.mascot.rigged,
+                rig: cfg.pack.mascot.rig,
+                scale: cfg.pack.mascot.scale,
+                offsetX: cfg.pack.mascot.offsetX,
+                offsetY: cfg.pack.mascot.offsetY,
+                ouchTexture: cfg.pack.mascot.ouchImagePath
+                    ? assets.customTextures.get(cfg.pack.mascot.ouchImagePath) ?? null
+                    : null,
+            },
             renderLayer: this.renderConfig.stage3DLayer,
         });
 
@@ -2053,6 +2617,10 @@ export class PrismPackOpeningComponent extends Component {
                 particleLayer: this.renderConfig.particleLayer,
             },
         );
+        this.stageFeedbackView.setFlashColors(
+            cfg.effects.stageFlash.ultraColor,
+            cfg.effects.stageFlash.secretColor,
+        );
         this.stageFeedbackView.setEnabled(this.feedbackEnabled);
 
         const fallbackTex = CardPrintBuilder.getSharedMissingPlaceholderTexture();
@@ -2063,6 +2631,31 @@ export class PrismPackOpeningComponent extends Component {
             backEffect: assets.cardBackEff,
             auraEffect: assets.cardAuraEff,
             fallbackCharTexture: fallbackTex,
+            frameStyle: {
+                colorOverride: cfg.card.frame.colorOverride,
+                plaqueColorOverride: cfg.card.frame.plaqueColorOverride,
+                edgeColorOverride: cfg.card.frame.edgeColorOverride,
+                overlayTexture: cfg.card.frame.overlayPath
+                    ? assets.customTextures.get(cfg.card.frame.overlayPath) ?? null
+                    : null,
+                applyOverlayToFullArt: cfg.card.frame.applyOverlayToFullArt,
+            },
+            backStyle: {
+                mode: cfg.card.back.mode,
+                artworkTexture: cfg.card.back.artworkPath
+                    ? assets.customTextures.get(cfg.card.back.artworkPath) ?? null
+                    : null,
+                crestTexture: cfg.card.back.crestPath
+                    ? assets.customTextures.get(cfg.card.back.crestPath) ?? null
+                    : null,
+                showCrest: cfg.card.back.showCrest,
+                showRarityRim: cfg.card.back.showRarityRim,
+            },
+            holoCustomization: cfg.holo,
+            cardAuraStyle: {
+                enabled: cfg.effects.cardAura.enabled,
+                intensity: cfg.effects.cardAura.intensity,
+            },
             renderLayer: this.renderConfig.stage3DLayer,
             deferInitialLoad: true,
         });
@@ -2114,6 +2707,11 @@ export class PrismPackOpeningComponent extends Component {
 
         // Pull Banner stays visible even if default HUD is hidden
         this.pullBannerView = new PullBannerView(uiCanvasNode, this.renderConfig.uiLayer);
+        this.pullBannerView.setStyle({
+            backgroundColor: cfg.hud.banner.backgroundColor,
+            textColor: cfg.hud.banner.textColor,
+            kickerColor: cfg.hud.banner.kickerColor,
+        });
 
         // Debug Graphics overlays (used only by Demo when explicitly enabled)
         const ribbonDbgNode = new Node('RibbonDebugOverlay');
@@ -2151,7 +2749,13 @@ export class PrismPackOpeningComponent extends Component {
         charTextures: ReadonlyMap<string, Texture2D>,
         fullArtTextures: ReadonlyMap<string, Texture2D>,
     ): void {
-        if (!this.packView || !this.spreadView) return;
+        if (!this.packView || !this.spreadView) {
+            throw new OpeningErrorException({
+                code: 'INTERNAL_ERROR',
+                phase: 'play',
+                message: 'Component views are not initialized',
+            });
+        }
 
         this.currentSessionPaused = false;
         this.session.paused = false;
@@ -2176,7 +2780,7 @@ export class PrismPackOpeningComponent extends Component {
         this.packView.regenerateCreases();
         this.packView.resetMascotFeedback();
         this.packView.setPackVisible(true);
-        this.packView.setBrandConfig(this.brandCopyMode === 'demo' ? PACK_BRAND : HOST_PACK_BRAND);
+        this.packView.setBrandConfig(this.presentation.pack.brand);
         this.applyPackTheme(deck.isGodPack, themeIndex);
 
         this.setOverlayVisible(true);
@@ -2210,7 +2814,7 @@ export class PrismPackOpeningComponent extends Component {
         this.packMotion.triggerIntro(this.reducedMotion);
         this.audioRouter.onPackArrive(generation);
 
-        if (deck.playAwakening && this.feedbackEnabled) {
+        if (deck.playAwakening && this.presentation.interaction.allowAwakeningEffect && this.feedbackEnabled) {
             this.triggerSealedAwakeningVisuals(m);
         }
 
@@ -2263,12 +2867,12 @@ export class PrismPackOpeningComponent extends Component {
                     mx,
                     my,
                 );
-                if (this.feedbackEnabled) {
-                    if (snap.deck.isGodPack) {
-                        const allHigh =
-                            this.brandCopyMode === 'demo' || areAllEntriesHighRarity(snap.deck.entries);
-                        this.pullBanner.showGodPackBanner(allHigh);
-                    }
+                if (snap.deck.isGodPack && this.presentation.effects.rarityBanner.enabled) {
+                    const allHigh =
+                        this.brandCopyMode === 'demo' || areAllEntriesHighRarity(snap.deck.entries);
+                    this.pullBanner.showGodPackBanner(allHigh);
+                }
+                if (this.presentation.effects.stageShake.enabled || this.presentation.effects.stageFlash.enabled) {
                     this.stageImpact.trigger(snap.deck.isGodPack ? 'secret' : 'ultra', this.reducedMotion);
                 }
             },
@@ -2311,12 +2915,13 @@ export class PrismPackOpeningComponent extends Component {
                     this.getEffectiveCoarsePointer(),
                     this.reducedMotion,
                 );
-                if (
-                    this.feedbackEnabled &&
-                    (ctx.cardDefinition.rarity === 'ultra' || ctx.cardDefinition.rarity === 'secret')
-                ) {
-                    this.stageImpact.trigger(ctx.cardDefinition.rarity, this.reducedMotion);
-                    this.pullBanner.showCardPullBanner(ctx.cardDefinition, ctx.foilVariant);
+                if (ctx.cardDefinition.rarity === 'ultra' || ctx.cardDefinition.rarity === 'secret') {
+                    if (this.presentation.effects.stageShake.enabled || this.presentation.effects.stageFlash.enabled) {
+                        this.stageImpact.trigger(ctx.cardDefinition.rarity, this.reducedMotion);
+                    }
+                    if (this.presentation.effects.rarityBanner.enabled) {
+                        this.pullBanner.showCardPullBanner(ctx.cardDefinition, ctx.foilVariant);
+                    }
                 }
                 this.session.handleCardRevealed(ctx);
                 this.refreshUi();
@@ -2342,6 +2947,15 @@ export class PrismPackOpeningComponent extends Component {
         this.audioRouter.setReducedMotion(this.reducedMotion);
     }
 
+    private resolveThemeIndex(themeId: string | undefined): number {
+        const res = resolvePackTheme(
+            themeId,
+            this.presentation.pack.themes,
+            this.presentation.pack.defaultThemeId,
+        );
+        return res.ok ? res.themeIndex : Math.min(2, Math.max(0, this.presentation.pack.themes.length - 1));
+    }
+
     private applyPackTheme(isGodPack: boolean, themeIndex: number): void {
         if (!this.packView) return;
         this.packView.setGodPack(isGodPack);
@@ -2350,9 +2964,9 @@ export class PrismPackOpeningComponent extends Component {
 
     /* ======================== Stage Backdrop & Shadow ======================== */
 
-    private buildStageBackdrop(stageNode: Node): void {
+    private buildStageBackdrop(stageNode: Node, stageBgTex: Texture2D | null = null): void {
         const layer = this.renderConfig.stage3DLayer;
-        this.backdropTex = this.createBackdropTexture();
+        this.backdropTex = this.createBackdropTexture(stageBgTex);
 
         const bgW = 18;
         const bgH = 12;
@@ -2420,29 +3034,83 @@ export class PrismPackOpeningComponent extends Component {
         shMr.receiveShadow = 0;
     }
 
-    private createBackdropTexture(): Texture2D {
+    private createBackdropTexture(stageBgTex: Texture2D | null): Texture2D {
+        const stageCfg = this.presentation.hud.stage;
+        if (stageBgTex && stageBgTex.isValid) {
+            try {
+                const src = extractCanvasDrawable(stageBgTex, 'hud.stage.backgroundImagePath');
+                const w = 512;
+                const h = 512;
+                const canvas = document.createElement('canvas');
+                canvas.width = w;
+                canvas.height = h;
+                const ctx = canvas.getContext('2d')!;
+                const sw =
+                    (src as HTMLImageElement).naturalWidth ||
+                    (src as HTMLCanvasElement).width ||
+                    stageBgTex.width ||
+                    w;
+                const sh =
+                    (src as HTMLImageElement).naturalHeight ||
+                    (src as HTMLCanvasElement).height ||
+                    stageBgTex.height ||
+                    h;
+                if (stageCfg.backgroundFit === 'stretch' || sw <= 0 || sh <= 0) {
+                    ctx.drawImage(src, 0, 0, w, h);
+                } else {
+                    const scale = Math.max(w / sw, h / sh);
+                    const dw = sw * scale;
+                    const dh = sh * scale;
+                    ctx.drawImage(src, (w - dw) * 0.5, (h - dh) * 0.5, dw, dh);
+                }
+                const tex = new Texture2D();
+                tex.image = new ImageAsset(canvas);
+                tex.setFilters(Texture2D.Filter.LINEAR, Texture2D.Filter.LINEAR);
+                tex.setWrapMode(Texture2D.WrapMode.CLAMP_TO_EDGE, Texture2D.WrapMode.CLAMP_TO_EDGE);
+                this.ownsBackdropTex = true;
+                return tex;
+            } catch {
+                // Fall back to direct host texture reference without taking ownership
+                this.ownsBackdropTex = false;
+                return stageBgTex;
+            }
+        }
+
+        this.ownsBackdropTex = true;
         const w = 512;
         const h = 512;
         const canvas = document.createElement('canvas');
         canvas.width = w;
         canvas.height = h;
         const ctx = canvas.getContext('2d')!;
-        ctx.fillStyle = '#070b09';
-        ctx.fillRect(0, 0, w, h);
+        const isDefaultColors =
+            stageCfg.backgroundTopColor === '#11162b' &&
+            stageCfg.backgroundBottomColor === '#050710';
 
-        const glow = ctx.createRadialGradient(w * 0.5, h * 0.36, 12, w * 0.5, h * 0.36, w * 0.62);
-        glow.addColorStop(0, 'rgba(30, 56, 44, 0.72)');
-        glow.addColorStop(0.65, 'rgba(13, 21, 17, 0.38)');
-        glow.addColorStop(1, 'rgba(7, 11, 9, 0)');
-        ctx.fillStyle = glow;
-        ctx.fillRect(0, 0, w, h);
+        if (isDefaultColors) {
+            ctx.fillStyle = '#070b09';
+            ctx.fillRect(0, 0, w, h);
 
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.024)';
-        for (let x = 0; x < w; x += 12) {
-            const edgeFactor = Math.abs(x / w - 0.5) * 2;
-            if (edgeFactor > 0.32) {
-                ctx.fillRect(x, 0, 2, h);
+            const glow = ctx.createRadialGradient(w * 0.5, h * 0.36, 12, w * 0.5, h * 0.36, w * 0.62);
+            glow.addColorStop(0, 'rgba(30, 56, 44, 0.72)');
+            glow.addColorStop(0.65, 'rgba(13, 21, 17, 0.38)');
+            glow.addColorStop(1, 'rgba(7, 11, 9, 0)');
+            ctx.fillStyle = glow;
+            ctx.fillRect(0, 0, w, h);
+
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.024)';
+            for (let x = 0; x < w; x += 12) {
+                const edgeFactor = Math.abs(x / w - 0.5) * 2;
+                if (edgeFactor > 0.32) {
+                    ctx.fillRect(x, 0, 2, h);
+                }
             }
+        } else {
+            const grad = ctx.createLinearGradient(0, 0, 0, h);
+            grad.addColorStop(0, stageCfg.backgroundTopColor);
+            grad.addColorStop(1, stageCfg.backgroundBottomColor);
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, w, h);
         }
 
         const tex = new Texture2D();
@@ -2475,6 +3143,7 @@ export class PrismPackOpeningComponent extends Component {
 
     private buildDefaultHud(uiCanvasNode: Node): void {
         const uiLayer = this.renderConfig.uiLayer;
+        const copy = this.presentation.hud.copy;
         const hud = new Node('DefaultHudRoot');
         hud.layer = uiLayer;
         hud.parent = uiCanvasNode;
@@ -2494,8 +3163,18 @@ export class PrismPackOpeningComponent extends Component {
         topW.isAlignLeft = true;
         topW.top = 14;
         topW.left = 18;
-        this.titleLabel = this.makeText(topPanel, 'Title', 'PRISM · 启封台', 0, 10, 19, 'left', uiLayer);
-        this.stageSubLabel = this.makeText(topPanel, 'Subtitle', 'READY', 0, -14, 13, 'left', uiLayer);
+        this.titleLabel = this.makeText(topPanel, 'Title', copy.title, 0, 10, 19, 'left', uiLayer, this.hudColorTextPrimary);
+        this.stageSubLabel = this.makeText(
+            topPanel,
+            'Subtitle',
+            copy.subtitle,
+            0,
+            -14,
+            13,
+            'left',
+            uiLayer,
+            this.hudColorTextSecondary,
+        );
 
         // Top-right Mute & Close buttons (NO Debug / NO Luck / NO Test Decks in production HUD!)
         const topActions = new Node('TopActions');
@@ -2507,19 +3186,21 @@ export class PrismPackOpeningComponent extends Component {
         actW.isAlignRight = true;
         actW.top = 14;
         actW.right = 18;
-        const muteBtn = this.makeButton(topActions, 'MuteToggleBtn', -46, 0, 84, 32, '声音: 开', uiLayer, () => {
-            this.audio.toggleMute();
+        const muteBtn = this.makeButton(topActions, 'MuteToggleBtn', -46, 0, 84, 32, copy.unmuteLabel, uiLayer, () => {
+            this.audioRouter.toggleMute();
+            this.audioRouter.onUiClick();
             this.refreshUi();
         });
+        this.muteToggleBtnNode = muteBtn.node;
         this.muteToggleBg = muteBtn.bg;
         this.muteToggleLabel = muteBtn.label;
-        const closeBtn = this.makeButton(topActions, 'CloseBtn', 46, 0, 76, 32, '退出', uiLayer, () => {
+        const closeBtn = this.makeButton(topActions, 'CloseBtn', 46, 0, 76, 32, copy.closeLabel, uiLayer, () => {
             this.audioRouter.onUiClick();
             this.close();
         });
         this.closeBtnNode = closeBtn.node;
 
-        // Bottom Formal Action Dock (`摇包验包`, `一键翻开 (N)`, `再开一包` -> requestNext)
+        // Bottom Formal Action Dock
         const bottomHud = new Node('BottomFormalHud');
         this.bottomHudNode = bottomHud;
         bottomHud.layer = uiLayer;
@@ -2534,12 +3215,13 @@ export class PrismPackOpeningComponent extends Component {
         this.hintLabel = this.makeText(
             bottomHud,
             'HintLabel',
-            '按住卡包拖动撕开 · 点击直接拆封',
+            copy.tearHintIdle,
             0,
             28,
             14,
             'center',
             uiLayer,
+            this.hudColorTextPrimary,
         );
 
         const actionDock = new Node('BottomActionDock');
@@ -2549,20 +3231,30 @@ export class PrismPackOpeningComponent extends Component {
         actionDock.addComponent(UITransform).setContentSize(420, 42);
         actionDock.setPosition(0, -12, 0);
 
-        const shakePeekBtn = this.makeButton(actionDock, 'ShakePeekBtn', 0, 0, 132, 36, '摇包验包', uiLayer, () => {
+        const shakePeekBtn = this.makeButton(actionDock, 'ShakePeekBtn', 0, 0, 132, 36, copy.shakeLabel, uiLayer, () => {
             this.triggerShakePackPeek('button');
         });
         this.shakePeekBtnNode = shakePeekBtn.node;
 
-        const flipAllBtn = this.makeButton(actionDock, 'FlipAllBtn', -78, 0, 140, 36, '一键翻开 (5)', uiLayer, () => {
-            this.audioRouter.onUiClick();
-            this.revealAll();
-        });
+        const flipAllBtn = this.makeButton(
+            actionDock,
+            'FlipAllBtn',
+            -78,
+            0,
+            140,
+            36,
+            `${copy.revealAllLabel} (5)`,
+            uiLayer,
+            () => {
+                this.audioRouter.onUiClick();
+                this.revealAll();
+            },
+        );
         this.flipAllBtnNode = flipAllBtn.node;
         this.flipAllBtnLabel = flipAllBtn.label;
         this.paintButtonBg(flipAllBtn.bg, 140, 36, true);
 
-        const nextPackBtn = this.makeButton(actionDock, 'RequestNextBtn', 78, 0, 128, 36, '再开一包', uiLayer, () => {
+        const nextPackBtn = this.makeButton(actionDock, 'RequestNextBtn', 78, 0, 128, 36, copy.nextPackLabel, uiLayer, () => {
             this.audioRouter.onUiClick();
             this.session.emitRequestNext();
         });
@@ -2580,19 +3272,21 @@ export class PrismPackOpeningComponent extends Component {
         fontSize: number,
         align: 'left' | 'center',
         uiLayer: number,
+        color?: Color,
     ): Label {
+        const scaledSize = Math.max(10, Math.round(fontSize * this.hudFontScale));
         const node = new Node(name);
         node.layer = uiLayer;
         node.parent = parent;
         node.setPosition(x, y, 0);
-        node.addComponent(UITransform).setContentSize(align === 'left' ? 460 : 520, fontSize + 10);
+        node.addComponent(UITransform).setContentSize(align === 'left' ? 460 : 520, scaledSize + 10);
         const label = node.addComponent(Label);
         label.string = text;
-        label.fontSize = fontSize;
-        label.lineHeight = fontSize + 4;
+        label.fontSize = scaledSize;
+        label.lineHeight = scaledSize + 4;
         label.horizontalAlign = align === 'left' ? Label.HorizontalAlign.LEFT : Label.HorizontalAlign.CENTER;
         label.verticalAlign = Label.VerticalAlign.CENTER;
-        label.color = new Color(236, 244, 240, 245);
+        label.color = (color ?? this.hudColorTextPrimary).clone();
         return label;
     }
 
@@ -2623,27 +3317,28 @@ export class PrismPackOpeningComponent extends Component {
         button.zoomScale = 0.96;
         node.on(Button.EventType.CLICK, onClick);
 
+        const scaledBtnSize = Math.max(10, Math.round(13 * this.hudFontScale));
         const lblNode = new Node('Label');
         lblNode.layer = uiLayer;
         lblNode.parent = node;
         lblNode.addComponent(UITransform).setContentSize(w - 8, h);
         const label = lblNode.addComponent(Label);
         label.string = text;
-        label.fontSize = 13;
-        label.lineHeight = 16;
+        label.fontSize = scaledBtnSize;
+        label.lineHeight = scaledBtnSize + 3;
         label.horizontalAlign = Label.HorizontalAlign.CENTER;
         label.verticalAlign = Label.VerticalAlign.CENTER;
-        label.color = Color.WHITE;
+        label.color = this.hudColorBtnText.clone();
 
         return { node, bg, label };
     }
 
     private paintButtonBg(g: Graphics, w: number, h: number, active: boolean): void {
         g.clear();
-        g.fillColor = active ? new Color(36, 132, 78, 235) : new Color(20, 26, 23, 215);
-        g.strokeColor = active ? new Color(116, 236, 168, 255) : new Color(255, 255, 255, 72);
+        g.fillColor = active ? new Color(36, 132, 78, 235) : this.hudColorBtnFill;
+        g.strokeColor = active ? new Color(116, 236, 168, 255) : this.hudColorBtnBorder;
         g.lineWidth = 1.5;
-        g.roundRect(-w * 0.5, -h * 0.5, w, h, 8);
+        g.roundRect(-w * 0.5, -h * 0.5, w, h, this.hudBtnRadius);
         g.fill();
         g.stroke();
     }
@@ -2673,60 +3368,82 @@ export class PrismPackOpeningComponent extends Component {
         this.defaultHudRoot.active = this.showDefaultHud;
         if (!this.showDefaultHud) return;
 
+        const cfg = this.presentation;
+        const buttons = cfg.hud.buttons;
+        const copy = cfg.hud.copy;
         const stage = this.spread.stageState;
         const unrevealed = this.spread.getUnrevealedCount();
         const isSealed = stage === 'enter' || stage === 'idle';
         const isSpread = stage === 'spread';
         const isGod = this.packView?.getGodPack() ?? false;
+        const themes = cfg.pack.themes;
         const themeIdx = this.packView?.getThemeIndex() ?? 2;
-        const theme = PACK_THEMES[themeIdx] ?? PACK_THEMES[2];
+        const theme = themes[themeIdx] ?? themes[0] ?? PACK_THEMES[2];
 
+        if (this.titleLabel) {
+            this.titleLabel.string = copy.title;
+        }
         if (this.stageSubLabel) {
             const packLabel = this.session.getActivePackId() ?? 'READY';
-            this.stageSubLabel.string = `${packLabel} · ${isGod ? 'GOD PACK' : theme.code} · ${stage.toUpperCase()} (${this.measuredFps} FPS)`;
+            const themePart = buttons.themeBadge
+                ? ` · ${isGod ? cfg.pack.godPackTheme.name : theme.code}`
+                : '';
+            this.stageSubLabel.string = `${packLabel}${themePart} · ${stage.toUpperCase()} (${this.measuredFps} FPS)`;
         }
 
         if (this.hintLabel) {
-            if (isSealed) {
-                const peekHint = this.packFeedback.getLastHintText();
-                if (this.tearSequence.p.to > 0) {
-                    this.hintLabel.string = '继续拖动或点击封口拆封';
-                } else if (peekHint) {
-                    this.hintLabel.string = peekHint;
+            this.hintLabel.node.active = buttons.hint;
+            if (buttons.hint) {
+                if (isSealed) {
+                    const peekHint = this.packFeedback.getLastHintText();
+                    if (this.tearSequence.p.to > 0) {
+                        this.hintLabel.string = copy.tearHintDragging;
+                    } else if (peekHint) {
+                        this.hintLabel.string = peekHint;
+                    } else if (cfg.interaction.tearMode === 'tap-to-open') {
+                        this.hintLabel.string = copy.tearHintTap;
+                    } else {
+                        this.hintLabel.string = copy.tearHintIdle;
+                    }
+                } else if (stage === 'open') {
+                    this.hintLabel.string = '';
                 } else {
-                    this.hintLabel.string = '按住封口横向拖动撕开 · 可先摇包透视稀有度';
+                    this.hintLabel.string = this.spread.zoomedInstanceId
+                        ? '点击或按 Esc 退出检视'
+                        : unrevealed > 0
+                          ? copy.spreadHint
+                          : '点击任意卡牌放大检视 · 可退出或继续请求下一包';
                 }
-            } else if (stage === 'open') {
-                this.hintLabel.string = '';
-            } else {
-                this.hintLabel.string = this.spread.zoomedInstanceId
-                    ? '点击或按 Esc 退出检视'
-                    : unrevealed > 0
-                      ? '点击/滑动翻开卡牌 · 已翻开卡牌点击放大'
-                      : '点击任意卡牌放大检视 · 可退出或继续请求下一包';
             }
         }
 
         if (this.shakePeekBtnNode) {
-            this.shakePeekBtnNode.active = isSealed && this.tearSequence.p.to <= 0.05;
+            this.shakePeekBtnNode.active =
+                buttons.shake && cfg.interaction.allowShake && isSealed && this.tearSequence.p.to <= 0.05;
             this.shakePeekBtnNode.setPosition(0, 0, 0);
         }
         if (this.flipAllBtnNode && this.flipAllBtnLabel) {
-            this.flipAllBtnNode.active = isSpread && unrevealed > 0;
-            this.flipAllBtnLabel.string = `一键翻开 (${unrevealed})`;
+            this.flipAllBtnNode.active =
+                buttons.revealAll && cfg.interaction.allowRevealAll && isSpread && unrevealed > 0;
+            this.flipAllBtnLabel.string = `${copy.revealAllLabel} (${unrevealed})`;
             this.flipAllBtnNode.setPosition(-74, 0, 0);
         }
         if (this.nextPackBtnNode) {
-            this.nextPackBtnNode.active = isSpread;
-            this.nextPackBtnNode.setPosition(unrevealed > 0 ? 78 : 0, 0, 0);
+            this.nextPackBtnNode.active = buttons.nextPack && isSpread;
+            const hasFlipAll =
+                buttons.revealAll && cfg.interaction.allowRevealAll && unrevealed > 0;
+            this.nextPackBtnNode.setPosition(hasFlipAll ? 78 : 0, 0, 0);
         }
         if (this.closeBtnNode) {
-            this.closeBtnNode.active = this.session.isBusy();
+            this.closeBtnNode.active = buttons.close && this.session.isBusy();
+        }
+        if (this.muteToggleBtnNode) {
+            this.muteToggleBtnNode.active = buttons.mute;
         }
 
         const audioMuted = this.audio.isMuted();
         if (this.muteToggleLabel) {
-            this.muteToggleLabel.string = audioMuted ? '声音: 静音' : '声音: 开';
+            this.muteToggleLabel.string = audioMuted ? copy.muteLabel : copy.unmuteLabel;
         }
         if (this.muteToggleBg) {
             this.paintButtonBg(this.muteToggleBg, 84, 32, !audioMuted);
@@ -3012,7 +3729,7 @@ export class PrismPackOpeningComponent extends Component {
 
     private readonly onCanvasPointerDown = (e: PointerEvent): void => {
         if (!this.hasActiveModalSession()) return;
-        this.audio.unlock();
+        this.audioRouter.unlock();
         const overUi = this.isClientPointOverUi(e.clientX, e.clientY);
         if (overUi) {
             this.uiFocused = true;
@@ -3110,7 +3827,10 @@ export class PrismPackOpeningComponent extends Component {
                     this.tearDirty = true;
                     this.refreshUi();
                 }
-            } else if (this.feedbackEnabled) {
+            } else if (
+                this.presentation.interaction.allowShake &&
+                this.presentation.interaction.allowPointerShake
+            ) {
                 const blockedNonPrimary =
                     this.activePackPointerId !== null && this.activePackPointerId !== e.pointerId;
                 const peekRes = this.packFeedback.samplePointerMove(
@@ -3291,7 +4011,7 @@ export class PrismPackOpeningComponent extends Component {
 
     private readonly onWindowKeyDown = (e: KeyboardEvent): void => {
         if (!this.hasActiveModalSession()) return;
-        this.audio.unlock();
+        this.audioRouter.unlock();
         const target = e.target as HTMLElement | null;
         const active = document.activeElement as HTMLElement | null;
         const isFormField =
@@ -3352,7 +4072,7 @@ export class PrismPackOpeningComponent extends Component {
     }
 
     private triggerShakePackPeek(source: ShakePeekSource = 'button'): boolean {
-        if (!this.feedbackEnabled || !this.packView) return false;
+        if (!this.presentation.interaction.allowShake || !this.packView) return false;
         const res = this.packFeedback.triggerShakePeek(
             this.spread.stageState,
             this.tearSequence.p.to,

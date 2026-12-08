@@ -124,6 +124,24 @@ export class CardSpreadInteractionController {
     private activeGesture: ActiveSpreadGesture | null = null;
     private readonly ignoredPointerIds = new Set<number>();
     private pointerDownActive = false;
+    private allowSwipeReveal = true;
+    private allowZoom = true;
+
+    public setAllowSwipeReveal(allowed: boolean): void {
+        this.allowSwipeReveal = Boolean(allowed);
+    }
+
+    public isSwipeRevealAllowed(): boolean {
+        return this.allowSwipeReveal;
+    }
+
+    public setAllowZoom(allowed: boolean): void {
+        this.allowZoom = Boolean(allowed);
+    }
+
+    public isZoomAllowed(): boolean {
+        return this.allowZoom;
+    }
 
     public reset(spread?: CardSpreadController): void {
         this.activeGesture = null;
@@ -215,6 +233,7 @@ export class CardSpreadInteractionController {
         // Swipe-to-flip: ONLY when stageState === 'spread', active pointer held down from non-UI start, not zoomed (`main.js:1932-1938`)
         let swipedId: string | null = null;
         if (
+            this.allowSwipeReveal &&
             g &&
             !g.canceled &&
             !g.startedOverUi &&
@@ -294,6 +313,11 @@ export class CardSpreadInteractionController {
 
         if (evt.strictHitInstanceId !== g.startedOnInstanceId) {
             return { outcome: 'rejected', instanceId: null };
+        }
+
+        const targetItem = spread.getItemByInstanceId(g.startedOnInstanceId);
+        if (targetItem && targetItem.motion.revealed && !this.allowZoom && !spread.zoomedInstanceId) {
+            return { outcome: 'ignored', instanceId: g.startedOnInstanceId };
         }
 
         const outcome = spread.activateCardById(g.startedOnInstanceId);

@@ -475,28 +475,30 @@ export class PackOpeningSession {
         const resolve = this.resolveFinished;
 
         this.markTerminated(sid, 'ready');
-        this.hooks.onTerminate?.('cancelled', sid, reason);
-        resolve?.({
-            status: 'cancelled',
-            wasCompleted: false,
-            sessionId: sid,
-            packId: pid,
-            openingGeneration: gen,
-            reason,
-        });
-
-        this.dispatchEvent({
-            sessionId: sid,
-            isTerminationEvent: true,
-            event: {
-                type: 'cancelled',
+        try {
+            this.hooks.onTerminate?.('cancelled', sid, reason);
+        } finally {
+            resolve?.({
+                status: 'cancelled',
+                wasCompleted: false,
                 sessionId: sid,
                 packId: pid,
                 openingGeneration: gen,
                 reason,
-                phase,
-            },
-        });
+            });
+            this.dispatchEvent({
+                sessionId: sid,
+                isTerminationEvent: true,
+                event: {
+                    type: 'cancelled',
+                    sessionId: sid,
+                    packId: pid,
+                    openingGeneration: gen,
+                    reason,
+                    phase,
+                },
+            });
+        }
         return true;
     }
 
@@ -514,26 +516,28 @@ export class PackOpeningSession {
         const resolve = this.resolveFinished;
 
         this.markTerminated(sid, 'ready');
-        this.hooks.onTerminate?.('closed', sid);
-        resolve?.({
-            status: 'completed',
-            wasCompleted: true,
-            sessionId: sid,
-            packId: pid,
-            openingGeneration: gen,
-        });
-
-        this.dispatchEvent({
-            sessionId: sid,
-            isTerminationEvent: true,
-            event: {
-                type: 'closed',
+        try {
+            this.hooks.onTerminate?.('closed', sid);
+        } finally {
+            resolve?.({
+                status: 'completed',
+                wasCompleted: true,
                 sessionId: sid,
                 packId: pid,
                 openingGeneration: gen,
-                wasCompleted: true,
-            },
-        });
+            });
+            this.dispatchEvent({
+                sessionId: sid,
+                isTerminationEvent: true,
+                event: {
+                    type: 'closed',
+                    sessionId: sid,
+                    packId: pid,
+                    openingGeneration: gen,
+                    wasCompleted: true,
+                },
+            });
+        }
         return true;
     }
 
@@ -548,21 +552,23 @@ export class PackOpeningSession {
         const resolve = this.resolveFinished;
 
         this.markTerminated(sid, fatal ? 'error' : 'ready');
-        this.hooks.onTerminate?.('error', sid, error.message);
-        resolve?.({
-            status: 'error',
-            wasCompleted: false,
-            sessionId: sid,
-            packId: pid,
-            openingGeneration: gen,
-            error,
-        });
-
-        this.dispatchEvent({
-            sessionId: sid,
-            isTerminationEvent: true,
-            event: { type: 'error', error },
-        });
+        try {
+            this.hooks.onTerminate?.('error', sid, error.message);
+        } finally {
+            resolve?.({
+                status: 'error',
+                wasCompleted: false,
+                sessionId: sid,
+                packId: pid,
+                openingGeneration: gen,
+                error,
+            });
+            this.dispatchEvent({
+                sessionId: sid,
+                isTerminationEvent: true,
+                event: { type: 'error', error },
+            });
+        }
         return true;
     }
 

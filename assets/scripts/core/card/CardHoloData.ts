@@ -284,6 +284,192 @@ export function resolveCardHoloConfig(
     };
 }
 
+export interface CardHoloCustomOverride {
+    readonly enabled?: boolean;
+    readonly intensity?: number;
+    readonly glareIntensity?: number;
+    readonly clearcoatIntensity?: number;
+    readonly palette?: readonly [string, string, string, string, string];
+    readonly rainbowScale?: number | null;
+    readonly glitterEnabled?: boolean | null;
+    readonly glitterTileScale?: number;
+    readonly beamMode?: 'inherit' | HoloBeamMode;
+    readonly mask?: 'inherit' | 'window' | 'full';
+    readonly goldRim?: boolean | null;
+}
+
+export interface CardHoloCustomization extends CardHoloCustomOverride {
+    readonly byRarity?: Partial<Record<CardRarity, CardHoloCustomOverride>>;
+    readonly byRarityVariant?: Partial<Record<`${CardRarity}:${CardFoilVariant}`, CardHoloCustomOverride>>;
+}
+
+export type HoloPaletteRgb5 = readonly [
+    readonly [number, number, number],
+    readonly [number, number, number],
+    readonly [number, number, number],
+    readonly [number, number, number],
+    readonly [number, number, number],
+];
+
+export interface ResolvedCardHoloRuntime {
+    readonly config: CardHoloConfig;
+    readonly enabled: boolean;
+    readonly intensity: number;
+    readonly glareIntensity: number;
+    readonly clearcoatIntensity: number;
+    readonly paletteRgb5: HoloPaletteRgb5;
+}
+
+export const DEFAULT_HOLO_PALETTE_RGB5: HoloPaletteRgb5 = [
+    HOLO_RAINBOW_STOPS[0].rgb,
+    HOLO_RAINBOW_STOPS[1].rgb,
+    HOLO_RAINBOW_STOPS[2].rgb,
+    HOLO_RAINBOW_STOPS[3].rgb,
+    HOLO_RAINBOW_STOPS[4].rgb,
+];
+
+function parseHex6Tuple(hex: string): readonly [number, number, number] {
+    const clean = hex.startsWith('#') ? hex.slice(1) : hex;
+    if (clean.length !== 6) return [1, 1, 1];
+    const n = parseInt(clean, 16);
+    if (!Number.isFinite(n)) return [1, 1, 1];
+    return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+
+/**
+ * Resolves customized holo parameters in exact cascade order:
+ * base 15-(rarity x variant) defaults -> global override -> `byRarity` -> `byRarityVariant`.
+ */
+export function resolveCustomizedCardHolo(
+    rarity: CardRarity,
+    variant: CardFoilVariant,
+    customization?: CardHoloCustomization,
+): ResolvedCardHoloRuntime {
+    const base = resolveCardHoloConfig(rarity, variant);
+    if (!customization) {
+        return {
+            config: base,
+            enabled: true,
+            intensity: 1,
+            glareIntensity: 1,
+            clearcoatIntensity: 1,
+            paletteRgb5: DEFAULT_HOLO_PALETTE_RGB5,
+        };
+    }
+
+    const rOv = customization.byRarity?.[rarity];
+    const rvKey = `${rarity}:${variant}` as `${CardRarity}:${CardFoilVariant}`;
+    const rvOv = customization.byRarityVariant?.[rvKey];
+
+    const merged: {
+        enabled: boolean;
+        intensity: number;
+        glareIntensity: number;
+        clearcoatIntensity: number;
+        palette?: readonly [string, string, string, string, string];
+        rainbowScale: number | null;
+        glitterEnabled: boolean | null;
+        glitterTileScale: number;
+        beamMode: 'inherit' | HoloBeamMode;
+        mask: 'inherit' | 'window' | 'full';
+        goldRim: boolean | null;
+    } = {
+        enabled: true,
+        intensity: 1,
+        glareIntensity: 1,
+        clearcoatIntensity: 1,
+        rainbowScale: null,
+        glitterEnabled: null,
+        glitterTileScale: 1,
+        beamMode: 'inherit',
+        mask: 'inherit',
+        goldRim: null,
+    };
+
+    for (const layer of [customization, rOv, rvOv]) {
+        if (!layer) continue;
+        if (layer.enabled !== undefined) merged.enabled = layer.enabled;
+        if (layer.intensity !== undefined) merged.intensity = layer.intensity;
+        if (layer.glareIntensity !== undefined) merged.glareIntensity = layer.glareIntensity;
+        if (layer.clearcoatIntensity !== undefined) merged.clearcoatIntensity = layer.clearcoatIntensity;
+        if (layer.palette !== undefined) merged.palette = layer.palette;
+        if (layer.rainbowScale !== undefined) merged.rainbowScale = layer.rainbowScale;
+        if (layer.glitterEnabled !== undefined) merged.glitterEnabled = layer.glitterEnabled;
+        if (layer.glitterTileScale !== undefined) merged.glitterTileScale = layer.glitterTileScale;
+        if (layer.beamMode !== undefined) merged.beamMode = layer.beamMode;
+        if (layer.mask !== undefined) merged.mask = layer.mask;
+        if (layer.goldRim !== undefined) merged.goldRim = layer.goldRim;
+    }
+
+    const config: CardHoloConfig = {
+        ...base,
+        rainbowBgScale:
+            merged.rainbowScale !== null ? clamp(merged.rainbowScale, 0.5, 12) : base.rainbowBgScale,
+        windowMaskOnly:
+            merged.mask === 'window' ? true : merged.mask === 'full' ? false : base.windowMaskOnly,
+        glitterOnMain: merged.glitterEnabled === false ? false : base.glitterOnMain,
+        glitterAfterEnabled:
+            merged.glitterEnabled === false
+                ? false
+                : merged.glitterEnabled === true && !base.glitterOnMain && !base.glitterAfterEnabled
+                  ? true
+                  : base.glitterAfterEnabled,
+        glitterTilePx: clamp(base.glitterTilePx * clamp(merged.glitterTileScale, 0.25, 4), 16, 1024),
+        beamMode: merged.beamMode === 'inherit' ? base.beamMode : merged.beamMode,
+        hasGoldRim: merged.goldRim !== null ? merged.goldRim : base.hasGoldRim,
+    };
+
+    const paletteRgb5: HoloPaletteRgb5 = merged.palette
+        ? [
+              parseHex6Tuple(merged.palette[0]),
+              parseHex6Tuple(merged.palette[1]),
+              parseHex6Tuple(merged.palette[2]),
+              parseHex6Tuple(merged.palette[3]),
+              parseHex6Tuple(merged.palette[4]),
+          ]
+        : DEFAULT_HOLO_PALETTE_RGB5;
+
+    return {
+        config,
+        enabled: merged.enabled,
+        intensity: clamp(merged.intensity, 0, 2),
+        glareIntensity: clamp(merged.glareIntensity, 0, 2),
+        clearcoatIntensity: clamp(merged.clearcoatIntensity, 0, 2),
+        paletteRgb5,
+    };
+}
+
+/** Samples a 5-stop repeating rainbow spectrum (`[0, 1)`) using a custom 5-color RGB palette. */
+export function sampleHoloRainbowWithPalette(
+    gradCoord: number,
+    paletteRgb5: HoloPaletteRgb5 = DEFAULT_HOLO_PALETTE_RGB5,
+): [number, number, number] {
+    const frac = gradCoord - Math.floor(gradCoord);
+    const p = (frac * 4.0 - Math.floor(frac * 4.0)) * 0.25;
+    const stops: readonly (readonly [number, number, number])[] = [
+        paletteRgb5[0],
+        paletteRgb5[1],
+        paletteRgb5[2],
+        paletteRgb5[3],
+        paletteRgb5[4],
+        paletteRgb5[0],
+    ];
+    for (let i = 0; i < 5; i++) {
+        const endOffset = (i + 1) * 0.05;
+        if (p <= endOffset || i === 4) {
+            const startOffset = i * 0.05;
+            const t = clamp01((p - startOffset) / 0.05);
+            const a = stops[i];
+            const b = stops[i + 1];
+            return [
+                a[0] + (b[0] - a[0]) * t,
+                a[1] + (b[1] - a[1]) * t,
+                a[2] + (b[2] - a[2]) * t,
+            ];
+        }
+    }
+    return [paletteRgb5[0][0], paletteRgb5[0][1], paletteRgb5[0][2]];
+}
 /** Samples the repeating 25%-period CSS rainbow gradient `[0, 1)`. */
 export function sampleHoloRainbow(gradCoord: number): [number, number, number] {
     const frac = gradCoord - Math.floor(gradCoord);
@@ -460,6 +646,8 @@ export function packHoloUniformsInto(
     holoEnabled: boolean,
     debugLayer: HoloDebugLayerMode,
     out: PackedCardHoloUniforms,
+    intensity = 1,
+    glareIntensity = 1,
 ): PackedCardHoloUniforms {
     const cardRefW = HOLO_REFERENCE_CARD_WIDTH_PX;
     const cardRefH = cardRefW * 1.4;
@@ -471,8 +659,8 @@ export function packHoloUniformsInto(
     out.opticsParams[2] = optics.hyp;
     out.opticsParams[3] = holoEnabled ? 1 : 0;
 
-    out.holoStyleA[0] = computeHoloOpacity(config, optics.hyp);
-    out.holoStyleA[1] = computeGlareOpacity(config, optics.hyp);
+    out.holoStyleA[0] = clamp01(computeHoloOpacity(config, optics.hyp) * clamp(intensity, 0, 2));
+    out.holoStyleA[1] = clamp01(computeGlareOpacity(config, optics.hyp) * clamp(glareIntensity, 0, 2));
     out.holoStyleA[2] = computeClearcoatSpotAlpha(config, optics.hyp);
     out.holoStyleA[3] = config.blendMode === 'overlay' ? 1 : 0;
 

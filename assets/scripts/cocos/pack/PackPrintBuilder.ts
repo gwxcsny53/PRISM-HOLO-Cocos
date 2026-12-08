@@ -1,6 +1,111 @@
 import { ImageAsset, Texture2D } from 'cc';
 import { PACK_BRAND, type PackBrandConfig, type PackTheme } from '../../core/pack/PackThemeData';
 
+export interface PackPrintStyleOptions {
+    readonly mode?: 'procedural' | 'artwork';
+    readonly logoTexture?: Texture2D | null;
+    readonly frontArtworkTexture?: Texture2D | null;
+    readonly backArtworkTexture?: Texture2D | null;
+    readonly topSealArtworkTexture?: Texture2D | null;
+    readonly bottomSealArtworkTexture?: Texture2D | null;
+    readonly artworkFit?: 'cover' | 'stretch';
+    readonly crimpRatio?: number;
+    readonly godPackTheme?: PackTheme;
+}
+
+function getSourceDimensions(src: CanvasImageSource): { width: number; height: number } {
+    if (src instanceof HTMLImageElement) {
+        return { width: src.naturalWidth || src.width, height: src.naturalHeight || src.height };
+    }
+    if (src instanceof HTMLCanvasElement) {
+        return { width: src.width, height: src.height };
+    }
+    if (typeof ImageBitmap !== 'undefined' && src instanceof ImageBitmap) {
+        return { width: src.width, height: src.height };
+    }
+    const anySrc = src as { width?: number; height?: number };
+    return { width: anySrc.width || 0, height: anySrc.height || 0 };
+}
+
+export function extractCanvasDrawable(tex: Texture2D, label: string): CanvasImageSource {
+    if (!tex || !tex.isValid) {
+        throw new Error(`Texture "${label}" is invalid or destroyed`);
+    }
+    const imgAsset = tex.image;
+    const rawData = imgAsset?.data as unknown;
+    if (
+        rawData instanceof HTMLImageElement ||
+        rawData instanceof HTMLCanvasElement ||
+        (typeof ImageBitmap !== 'undefined' && rawData instanceof ImageBitmap)
+    ) {
+        const dims = getSourceDimensions(rawData);
+        if (dims.width > 0 && dims.height > 0) {
+            return rawData;
+        }
+    }
+    if (ArrayBuffer.isView(rawData) && imgAsset && imgAsset.width > 0 && imgAsset.height > 0) {
+        const w = imgAsset.width;
+        const h = imgAsset.height;
+        const [scratch, sCtx] = createCanvas(w, h);
+        const bytes = new Uint8ClampedArray(rawData.buffer, rawData.byteOffset, Math.min(rawData.byteLength, w * h * 4));
+        if (bytes.length === w * h * 4) {
+            sCtx.putImageData(new ImageData(bytes, w, h), 0, 0);
+            return scratch;
+        }
+    }
+    throw new Error(
+        `Texture "${label}" is GPU-only or compressed and cannot be drawn onto a 2D canvas; supply an uncompressed HTMLImageElement/HTMLCanvasElement/ImageBitmap Texture2D`,
+    );
+}
+
+function drawImageFitted(
+    ctx: CanvasRenderingContext2D,
+    src: CanvasImageSource,
+    dx: number,
+    dy: number,
+    dw: number,
+    dh: number,
+    fit: 'cover' | 'stretch' | 'contain',
+): void {
+    const { width: sw, height: sh } = getSourceDimensions(src);
+    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
+
+    if (fit === 'stretch') {
+        ctx.drawImage(src, dx, dy, dw, dh);
+        return;
+    }
+
+    const srcRatio = sw / sh;
+    const dstRatio = dw / dh;
+    if (fit === 'contain') {
+        let rw = dw;
+        let rh = dh;
+        if (srcRatio > dstRatio) {
+            rh = dw / srcRatio;
+        } else {
+            rw = dh * srcRatio;
+        }
+        const rx = dx + (dw - rw) * 0.5;
+        const ry = dy + (dh - rh) * 0.5;
+        ctx.drawImage(src, rx, ry, rw, rh);
+        return;
+    }
+
+    // 'cover'
+    let sx = 0;
+    let sy = 0;
+    let sCropW = sw;
+    let sCropH = sh;
+    if (srcRatio > dstRatio) {
+        sCropW = sh * dstRatio;
+        sx = (sw - sCropW) * 0.5;
+    } else {
+        sCropH = sw / dstRatio;
+        sy = (sh - sCropH) * 0.5;
+    }
+    ctx.drawImage(src, sx, sy, sCropW, sCropH, dx, dy, dw, dh);
+}
+
 function createCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
     const canvas = document.createElement('canvas');
     canvas.width = w;
@@ -80,22 +185,43 @@ export class PackPrintBuilder {
         isGodPack: boolean,
         existing?: Texture2D,
         brand: PackBrandConfig = PACK_BRAND,
+        style?: PackPrintStyleOptions,
     ): Texture2D {
         const w = 1024;
         const h = 1484;
         const [canvas, ctx] = createCanvas(w, h);
         ctx.clearRect(0, 0, w, h);
 
+        if (style?.mode === 'artwork' && style.frontArtworkTexture) {
+            const fit = style.artworkFit ?? 'cover';
+            const frontSrc = extractCanvasDrawable(style.frontArtworkTexture, 'pack.frontArtworkPath');
+            drawImageFitted(ctx, frontSrc, 0, 0, w, h, fit);
+
+            const crimpRatio = style.crimpRatio ?? 0.068;
+            if (style.topSealArtworkTexture) {
+                const topSrc = extractCanvasDrawable(style.topSealArtworkTexture, 'pack.topSealArtworkPath');
+                drawImageFitted(ctx, topSrc, 0, 0, w, Math.round(h * crimpRatio), fit);
+            }
+            if (style.bottomSealArtworkTexture) {
+                const botSrc = extractCanvasDrawable(style.bottomSealArtworkTexture, 'pack.bottomSealArtworkPath');
+                const botH = Math.round(h * crimpRatio);
+                drawImageFitted(ctx, botSrc, 0, h - botH, w, botH, fit);
+            }
+            return canvasToTexture(canvas, existing);
+        }
+
         // 1. Tear label (`styles.css:654-664`): left 8.5%, top 6.8% + 1.1% = 7.9%
-        ctx.save();
-        ctx.font = `700 ${Math.round(w * 0.028)}px system-ui, -apple-system, sans-serif`;
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.86)';
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.42)';
-        ctx.shadowBlur = 4;
-        ctx.shadowOffsetY = 2;
-        drawSpacedText(ctx, brand.tearHint, w * 0.085, h * 0.078, w * 0.005, 'left');
-        ctx.restore();
+        if (brand.tearHint.trim().length > 0) {
+            ctx.save();
+            ctx.font = `700 ${Math.round(w * 0.028)}px system-ui, -apple-system, sans-serif`;
+            ctx.textBaseline = 'top';
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.86)';
+            ctx.shadowColor = 'rgba(0, 0, 0, 0.42)';
+            ctx.shadowBlur = 4;
+            ctx.shadowOffsetY = 2;
+            drawSpacedText(ctx, brand.tearHint, w * 0.085, h * 0.078, w * 0.005, 'left');
+            ctx.restore();
+        }
 
         // 2. Dashed tear guide (`styles.css:666-673`): left 5%..95%, top 11.4%
         ctx.save();
@@ -162,25 +288,39 @@ export class PackPrintBuilder {
         ctx.stroke();
         ctx.restore();
 
-        // 5. Header: PRISM brand mark + edition pill (`styles.css:691-725`)
+        // 5. Header: PRISM brand mark or custom logo + edition pill (`styles.css:691-725`)
         const headerY = fy + fw * 0.065;
-        ctx.save();
         const logoSize = Math.round(w * 0.102);
-        ctx.font = `800 ${logoSize}px system-ui, -apple-system, sans-serif`;
-        ctx.textBaseline = 'top';
-        const logoGrad = ctx.createLinearGradient(0, headerY, 0, headerY + logoSize);
-        logoGrad.addColorStop(0.15, '#ffffff');
-        logoGrad.addColorStop(1.0, 'rgba(230, 238, 255, 0.84)');
-        ctx.fillStyle = logoGrad;
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
-        ctx.shadowBlur = 12;
-        ctx.shadowOffsetY = 5;
-        drawSpacedText(ctx, brand.logo, fx + fw * 0.068, headerY, w * 0.011, 'left');
-        ctx.restore();
+        if (style?.logoTexture) {
+            const logoSrc = extractCanvasDrawable(style.logoTexture, 'pack.logoResourcePath');
+            ctx.save();
+            ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
+            ctx.shadowBlur = 12;
+            ctx.shadowOffsetY = 5;
+            drawImageFitted(ctx, logoSrc, fx + fw * 0.068, headerY, fw * 0.46, logoSize * 1.15, 'contain');
+            ctx.restore();
+        } else if (brand.logo.trim().length > 0) {
+            ctx.save();
+            ctx.font = `800 ${logoSize}px system-ui, -apple-system, sans-serif`;
+            ctx.textBaseline = 'top';
+            const logoGrad = ctx.createLinearGradient(0, headerY, 0, headerY + logoSize);
+            logoGrad.addColorStop(0.15, '#ffffff');
+            logoGrad.addColorStop(1.0, 'rgba(230, 238, 255, 0.84)');
+            ctx.fillStyle = logoGrad;
+            ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
+            ctx.shadowBlur = 12;
+            ctx.shadowOffsetY = 5;
+            drawSpacedText(ctx, brand.logo, fx + fw * 0.068, headerY, w * 0.011, 'left');
+            ctx.restore();
+        }
 
         // Edition tag pill on top-right
         ctx.save();
-        const tagText = isGodPack ? 'GOD PACK · OMNI' : `${theme.name} · ${theme.code}`;
+        const tagText = isGodPack
+            ? style?.godPackTheme
+                ? `${style.godPackTheme.name} · ${style.godPackTheme.code}`
+                : 'GOD PACK · OMNI'
+            : `${theme.name} · ${theme.code}`;
         const tagFontSize = Math.round(w * 0.025);
         ctx.font = `700 ${tagFontSize}px system-ui, -apple-system, sans-serif`;
         const padX = w * 0.026;
@@ -206,32 +346,44 @@ export class PackPrintBuilder {
         ctx.restore();
 
         // 6. Footer specs (`styles.css:743-773`)
-        ctx.save();
-        const footLeftX = w * 0.12;
-        const footRightX = w * 0.88;
-        const footBottomY = h * (1 - 0.068 - 0.046);
-        const microFont = Math.round(w * 0.022);
-        const footFont = Math.round(w * 0.030);
+        const hasFooterCopy =
+            brand.microSpec.trim().length > 0 ||
+            brand.footerLeft.trim().length > 0 ||
+            brand.footerRight.trim().length > 0;
+        if (hasFooterCopy) {
+            ctx.save();
+            const footLeftX = w * 0.12;
+            const footRightX = w * 0.88;
+            const footBottomY = h * (1 - 0.068 - 0.046);
+            const microFont = Math.round(w * 0.022);
+            const footFont = Math.round(w * 0.030);
 
-        ctx.font = `600 ${microFont}px system-ui, -apple-system, sans-serif`;
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.64)';
-        ctx.textBaseline = 'bottom';
-        drawSpacedText(ctx, brand.microSpec, w * 0.5, footBottomY, w * 0.003, 'center');
+            if (brand.microSpec.trim().length > 0) {
+                ctx.font = `600 ${microFont}px system-ui, -apple-system, sans-serif`;
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.64)';
+                ctx.textBaseline = 'bottom';
+                drawSpacedText(ctx, brand.microSpec, w * 0.5, footBottomY, w * 0.003, 'center');
+            }
 
-        const ruleY = footBottomY - microFont - w * 0.018;
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(footLeftX, ruleY);
-        ctx.lineTo(footRightX, ruleY);
-        ctx.stroke();
+            const ruleY = footBottomY - microFont - w * 0.018;
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(footLeftX, ruleY);
+            ctx.lineTo(footRightX, ruleY);
+            ctx.stroke();
 
-        const rowY = ruleY - w * 0.015;
-        ctx.font = `700 ${footFont}px system-ui, -apple-system, sans-serif`;
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-        drawSpacedText(ctx, brand.footerLeft, footLeftX, rowY, w * 0.0032, 'left');
-        drawSpacedText(ctx, brand.footerRight, footRightX, rowY, w * 0.0032, 'right');
-        ctx.restore();
+            const rowY = ruleY - w * 0.015;
+            ctx.font = `700 ${footFont}px system-ui, -apple-system, sans-serif`;
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+            if (brand.footerLeft.trim().length > 0) {
+                drawSpacedText(ctx, brand.footerLeft, footLeftX, rowY, w * 0.0032, 'left');
+            }
+            if (brand.footerRight.trim().length > 0) {
+                drawSpacedText(ctx, brand.footerRight, footRightX, rowY, w * 0.0032, 'right');
+            }
+            ctx.restore();
+        }
 
         return canvasToTexture(canvas, existing);
     }
@@ -240,11 +392,30 @@ export class PackPrintBuilder {
         isGodPack: boolean,
         existing?: Texture2D,
         brand: PackBrandConfig = PACK_BRAND,
+        style?: PackPrintStyleOptions,
     ): Texture2D {
         const w = 1024;
         const h = 1484;
         const [canvas, ctx] = createCanvas(w, h);
         ctx.clearRect(0, 0, w, h);
+
+        if (style?.mode === 'artwork' && style.backArtworkTexture) {
+            const fit = style.artworkFit ?? 'cover';
+            const backSrc = extractCanvasDrawable(style.backArtworkTexture, 'pack.backArtworkPath');
+            drawImageFitted(ctx, backSrc, 0, 0, w, h, fit);
+
+            const crimpRatio = style.crimpRatio ?? 0.068;
+            if (style.topSealArtworkTexture) {
+                const topSrc = extractCanvasDrawable(style.topSealArtworkTexture, 'pack.topSealArtworkPath');
+                drawImageFitted(ctx, topSrc, 0, 0, w, Math.round(h * crimpRatio), fit);
+            }
+            if (style.bottomSealArtworkTexture) {
+                const botSrc = extractCanvasDrawable(style.bottomSealArtworkTexture, 'pack.bottomSealArtworkPath');
+                const botH = Math.round(h * crimpRatio);
+                drawImageFitted(ctx, botSrc, 0, h - botH, w, botH, fit);
+            }
+            return canvasToTexture(canvas, existing);
+        }
 
         // 1. Back print box (`styles.css:788-817`): left 10%, right 10%, top 22%
         const bx = w * 0.10;
@@ -263,26 +434,39 @@ export class PackPrintBuilder {
 
         const centerX = w * 0.5;
         const markSize = Math.round(w * 0.088);
-        ctx.font = `800 ${markSize}px system-ui, -apple-system, sans-serif`;
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
-        ctx.shadowBlur = 10;
-        drawSpacedText(ctx, brand.logo, centerX, by + bh * 0.14, w * 0.009, 'center');
-        ctx.shadowBlur = 0;
+        if (style?.logoTexture) {
+            const logoSrc = extractCanvasDrawable(style.logoTexture, 'pack.logoResourcePath');
+            ctx.save();
+            ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
+            ctx.shadowBlur = 10;
+            drawImageFitted(ctx, logoSrc, centerX - bw * 0.24, by + bh * 0.12, bw * 0.48, markSize * 1.15, 'contain');
+            ctx.restore();
+        } else if (brand.logo.trim().length > 0) {
+            ctx.font = `800 ${markSize}px system-ui, -apple-system, sans-serif`;
+            ctx.textBaseline = 'top';
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+            ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
+            ctx.shadowBlur = 10;
+            drawSpacedText(ctx, brand.logo, centerX, by + bh * 0.14, w * 0.009, 'center');
+            ctx.shadowBlur = 0;
+        }
 
-        const lines = brand.backHeadline.split('\n');
-        const blurbSize = Math.round(w * 0.036);
-        ctx.font = `500 ${blurbSize}px system-ui, -apple-system, sans-serif`;
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.90)';
-        ctx.textAlign = 'center';
-        ctx.fillText(lines[0] ?? '', centerX, by + bh * 0.43);
-        ctx.fillText(lines[1] ?? '', centerX, by + bh * 0.56);
+        if (brand.backHeadline.trim().length > 0) {
+            const lines = brand.backHeadline.split('\n');
+            const blurbSize = Math.round(w * 0.036);
+            ctx.font = `500 ${blurbSize}px system-ui, -apple-system, sans-serif`;
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.90)';
+            ctx.textAlign = 'center';
+            ctx.fillText(lines[0] ?? '', centerX, by + bh * 0.43);
+            ctx.fillText(lines[1] ?? '', centerX, by + bh * 0.56);
+        }
 
-        const specSize = Math.round(w * 0.021);
-        ctx.font = `600 ${specSize}px system-ui, -apple-system, sans-serif`;
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.62)';
-        drawSpacedText(ctx, brand.backSpec, centerX, by + bh * 0.76, w * 0.0025, 'center');
+        if (brand.backSpec.trim().length > 0) {
+            const specSize = Math.round(w * 0.021);
+            ctx.font = `600 ${specSize}px system-ui, -apple-system, sans-serif`;
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.62)';
+            drawSpacedText(ctx, brand.backSpec, centerX, by + bh * 0.76, w * 0.0025, 'center');
+        }
         ctx.restore();
 
         // 2. Back barcode (`styles.css:819-836`): left 28%..72%, bottom 6.8%+6% = 12.8%, height 9.2%

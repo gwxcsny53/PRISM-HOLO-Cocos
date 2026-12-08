@@ -15,7 +15,7 @@ CCEffect %{
         shadowColor:    { value: [0.031, 0.063, 0.259, 1.0] }
         foilParams:     { value: [0.0, 0.82, 50.0, 0.88] }
         modeParams:     { value: [0.0, 0.0, 0.0, 0.068] }
-        shadeParams:    { value: [0.0, 0.0, 0.0, 0.0] }
+        shadeParams:    { value: [0.0, 0.0, 1.0, 0.0] }
         creaseMap:      { value: black }
         printMap:       { value: black }
 }%
@@ -62,7 +62,7 @@ CCProgram foil-fs %{
     vec4 shadowColor;
     vec4 foilParams; // x: glintX, y: glintOpacity, z: shinePosition (20..80), w: shineOpacity
     vec4 modeParams; // x: isGodPack, y: isBack, z: isSide, w: crimpRatio
-    vec4 shadeParams; // x: curlShadeOpacity (`#080a16`, max 0.5)
+    vec4 shadeParams; // x: curlShadeOpacity (`#080a16`, max 0.5), y: artworkMode (0=procedural, 1=artwork), z: foilIntensity (0..2, default 1.0)
   };
 
   uniform sampler2D creaseMap;
@@ -93,6 +93,8 @@ CCProgram foil-fs %{
     float isBack = step(0.5, modeParams.y);
     float isSide = step(0.5, modeParams.z);
     float crimpRatio = modeParams.w;
+    float artworkMode = step(0.5, shadeParams.y);
+    float foilIntensity = clamp(shadeParams.z, 0.0, 2.0);
 
     vec2 uv = v_uv;
 
@@ -101,70 +103,75 @@ CCProgram foil-fs %{
       float depthRatio = clamp(uv.x, 0.0, 1.0);
       vec3 baseTone = mix(baseColor.rgb, vec3(0.11, 0.09, 0.18), isGod);
       vec3 sideCol = depthRatio < 0.5
-        ? mix(baseTone, vec3(1.0), 0.42 * (1.0 - depthRatio * 1.4))
+        ? mix(baseTone, vec3(1.0), 0.42 * foilIntensity * (1.0 - depthRatio * 1.4))
         : mix(baseTone, vec3(0.0), 0.10 + 0.45 * ((depthRatio - 0.5) * 2.0));
       if (isGod > 0.5) {
         sideCol = mix(sideCol, vec3(0.95, 0.80, 0.42), 0.22 * (1.0 - depthRatio));
       }
       // Subtle specular rib along the curved side fold
       float ndv = clamp(abs(dot(normalize(v_worldNormal), normalize(v_viewDir))), 0.0, 1.0);
-      sideCol += vec3(0.12) * pow(ndv, 2.0);
-      float vRib = sin(uv.y * 160.0) * 0.025;
+      sideCol += vec3(0.12 * foilIntensity) * pow(ndv, 2.0);
+      float vRib = sin(uv.y * 160.0) * 0.025 * foilIntensity;
       sideCol = clamp(sideCol + vRib, 0.0, 1.0);
       return CCFragOutput(vec4(sideCol, 1.0));
     }
 
-    // 2. Pillow radial metal base (`styles.css:565-571` & `623`)
-    vec2 center = vec2(0.44 + glintX * 0.03, 0.47);
-    vec2 delta = (uv - center) / vec2(0.42, 0.34);
-    float dist = clamp(length(delta), 0.0, 1.35);
-
+    // 2. Pillow radial metal base (`styles.css:565-571` & `623`) or full-bleed host artwork
+    vec4 printSample = texture(printMap, uv);
     vec3 col;
-    if (isGod < 0.5) {
-      vec3 centerHi = mix(highlightColor.rgb, vec3(1.0), 0.58);
-      vec3 midHi = mix(baseColor.rgb, highlightColor.rgb, 0.18);
-      if (dist < 0.34) {
-        col = mix(centerHi, midHi, dist / 0.34);
-      } else if (dist < 0.68) {
-        col = mix(midHi, baseColor.rgb, (dist - 0.34) / 0.34);
-      } else {
-        col = mix(baseColor.rgb, shadowColor.rgb, clamp((dist - 0.68) / 0.32, 0.0, 1.0));
-      }
+    if (artworkMode > 0.5) {
+      col = printSample.rgb;
     } else {
-      vec3 godHi = vec3(0.239, 0.192, 0.349);   // #3d3159
-      vec3 godMid = vec3(0.110, 0.090, 0.180);  // #1c172e
-      vec3 godDark = vec3(0.043, 0.035, 0.078); // #0b0914
-      if (dist < 0.58) {
-        col = mix(godHi, godMid, dist / 0.58);
+      vec2 center = vec2(0.44 + glintX * 0.03, 0.47);
+      vec2 delta = (uv - center) / vec2(0.42, 0.34);
+      float dist = clamp(length(delta), 0.0, 1.35);
+
+      if (isGod < 0.5) {
+        vec3 centerHi = mix(highlightColor.rgb, vec3(1.0), 0.58);
+        vec3 midHi = mix(baseColor.rgb, highlightColor.rgb, 0.18);
+        if (dist < 0.34) {
+          col = mix(centerHi, midHi, dist / 0.34);
+        } else if (dist < 0.68) {
+          col = mix(midHi, baseColor.rgb, (dist - 0.34) / 0.34);
+        } else {
+          col = mix(baseColor.rgb, shadowColor.rgb, clamp((dist - 0.68) / 0.32, 0.0, 1.0));
+        }
       } else {
-        col = mix(godMid, godDark, clamp((dist - 0.58) / 0.42, 0.0, 1.0));
+        vec3 godHi = vec3(0.239, 0.192, 0.349);   // #3d3159
+        vec3 godMid = vec3(0.110, 0.090, 0.180);  // #1c172e
+        vec3 godDark = vec3(0.043, 0.035, 0.078); // #0b0914
+        if (dist < 0.58) {
+          col = mix(godHi, godMid, dist / 0.58);
+        } else {
+          col = mix(godMid, godDark, clamp((dist - 0.58) / 0.42, 0.0, 1.0));
+        }
+        // 128-deg iridescent gold/magenta/cyan sheen (`styles.css:622`)
+        float diag = clamp(uv.x * 0.62 + uv.y * 0.78 - 0.2, 0.0, 1.0);
+        vec3 gGold = vec3(1.00, 0.855, 0.416);
+        vec3 gMag = vec3(1.00, 0.424, 0.839);
+        vec3 gCyan = vec3(0.361, 0.878, 1.00);
+        vec3 sheenCol;
+        float sheenAlpha;
+        if (diag < 0.38) {
+          float t = diag / 0.38;
+          sheenCol = mix(gGold, gMag, t);
+          sheenAlpha = mix(0.45, 0.25, t);
+        } else if (diag < 0.68) {
+          float t = (diag - 0.38) / 0.30;
+          sheenCol = mix(gMag, gCyan, t);
+          sheenAlpha = mix(0.25, 0.28, t);
+        } else {
+          float t = (diag - 0.68) / 0.32;
+          sheenCol = mix(gCyan, gGold, t);
+          sheenAlpha = mix(0.28, 0.50, t);
+        }
+        col = mix(col, sheenCol, sheenAlpha);
       }
-      // 128-deg iridescent gold/magenta/cyan sheen (`styles.css:622`)
-      float diag = clamp(uv.x * 0.62 + uv.y * 0.78 - 0.2, 0.0, 1.0);
-      vec3 gGold = vec3(1.00, 0.855, 0.416);
-      vec3 gMag = vec3(1.00, 0.424, 0.839);
-      vec3 gCyan = vec3(0.361, 0.878, 1.00);
-      vec3 sheenCol;
-      float sheenAlpha;
-      if (diag < 0.38) {
-        float t = diag / 0.38;
-        sheenCol = mix(gGold, gMag, t);
-        sheenAlpha = mix(0.45, 0.25, t);
-      } else if (diag < 0.68) {
-        float t = (diag - 0.38) / 0.30;
-        sheenCol = mix(gMag, gCyan, t);
-        sheenAlpha = mix(0.25, 0.28, t);
-      } else {
-        float t = (diag - 0.68) / 0.32;
-        sheenCol = mix(gCyan, gGold, t);
-        sheenAlpha = mix(0.28, 0.50, t);
-      }
-      col = mix(col, sheenCol, sheenAlpha);
     }
 
     // 3. High-frequency vertical brushed aluminum grain (`styles.css:563`)
     float brush = 0.5 + 0.5 * sin(uv.x * 620.0);
-    col += vec3(0.032) * smoothstep(0.6, 1.0, brush);
+    col += vec3(0.032 * foilIntensity) * smoothstep(0.6, 1.0, brush);
 
     // 4. Curved left/right body rim light and shadow roll-off (`styles.css:553-561`)
     float bodyMask = smoothstep(crimpRatio - 0.004, crimpRatio + 0.008, uv.y)
@@ -173,8 +180,9 @@ CCProgram foil-fs %{
     float edgeRimL = exp(-pow((uv.x - 0.034) / 0.022, 2.0)) * 0.26;
     float edgeRimR = exp(-pow((uv.x - 0.945) / 0.022, 2.0)) * 0.14;
     float edgeDarkR = smoothstep(0.948, 1.0, uv.x) * 0.28;
-    col = mix(col, vec3(0.0), (edgeDarkL + edgeDarkR) * bodyMask);
-    col = mix(col, vec3(1.0), (edgeRimL + edgeRimR) * bodyMask);
+    float rimWeight = mix(1.0, min(1.0, foilIntensity), artworkMode);
+    col = mix(col, vec3(0.0), (edgeDarkL + edgeDarkR) * bodyMask * rimWeight);
+    col = mix(col, vec3(1.0), (edgeRimL + edgeRimR) * bodyMask * foilIntensity);
 
     // 5. Top and bottom heat-seal crimp grooves & inner crease line (`styles.css:537-551`)
     float topCrimp = 1.0 - smoothstep(crimpRatio - 0.002, crimpRatio + 0.002, uv.y);
@@ -184,30 +192,32 @@ CCProgram foil-fs %{
     float grooveDark = 1.0 - smoothstep(0.22, 0.30, groovePhase);
     float grooveLight = smoothstep(0.24, 0.30, groovePhase) * (1.0 - smoothstep(0.50, 0.58, groovePhase));
     vec3 crimpRidgeCol = mix(vec3(1.0), vec3(1.0, 0.886, 0.541), isGod);
-    col = mix(col, vec3(0.0), grooveDark * 0.36 * crimpMask);
-    col = mix(col, crimpRidgeCol, grooveLight * mix(0.24, 0.34, isGod) * crimpMask);
+    float crimpStrength = mix(1.0, clamp(foilIntensity, 0.0, 1.5), artworkMode);
+    col = mix(col, vec3(0.0), grooveDark * 0.36 * crimpMask * crimpStrength);
+    col = mix(col, crimpRidgeCol, grooveLight * mix(0.24, 0.34, isGod) * crimpMask * foilIntensity);
 
     // Inner 1px dark+light seal line just inside crimp edges
     float topSeamDark = exp(-pow((uv.y - (crimpRatio + 0.001)) / 0.0018, 2.0));
     float topSeamLight = exp(-pow((uv.y - (crimpRatio + 0.0045)) / 0.0018, 2.0));
     float botSeamDark = exp(-pow((uv.y - (1.0 - crimpRatio - 0.001)) / 0.0018, 2.0));
     float botSeamLight = exp(-pow((uv.y - (1.0 - crimpRatio - 0.0045)) / 0.0018, 2.0));
-    col = mix(col, vec3(0.0), clamp(topSeamDark + botSeamDark, 0.0, 1.0) * 0.44);
-    col = mix(col, crimpRidgeCol, clamp(topSeamLight + botSeamLight, 0.0, 1.0) * mix(0.32, 0.48, isGod));
+    col = mix(col, vec3(0.0), clamp(topSeamDark + botSeamDark, 0.0, 1.0) * 0.44 * crimpStrength);
+    col = mix(col, crimpRidgeCol, clamp(topSeamLight + botSeamLight, 0.0, 1.0) * mix(0.32, 0.48, isGod) * foilIntensity);
 
     // 6. Pre-generated crease map (R: top specular streaks, G: bottom fold shadow)
     vec4 crease = texture(creaseMap, uv);
     // Bottom fold shadow
-    col = mix(col, vec3(0.0), crease.g * 0.22);
+    col = mix(col, vec3(0.0), crease.g * 0.22 * crimpStrength);
 
     // Top specular streaks modulated by shinePosition & shineOpacity (`styles.css:608-612`)
     float shineDist = abs(uv.x - shinePosNorm);
     float shineMask = mix(0.45, 1.0, 1.0 - smoothstep(0.06, 0.22, shineDist));
-    col = clamp(col + vec3(crease.r * shineMask * shineOpacity * 0.72), 0.0, 1.0);
+    col = clamp(col + vec3(crease.r * shineMask * shineOpacity * 0.72 * foilIntensity), 0.0, 1.0);
 
-    // 7. Print graphics (PRISM logo, tear guide, frame, halo ring, footer, back text/barcode)
-    vec4 printSample = texture(printMap, uv);
-    col = mix(col, printSample.rgb, printSample.a);
+    // 7. Print graphics in procedural mode (in artwork mode printMap was used as full-bleed base above)
+    if (artworkMode < 0.5) {
+      col = mix(col, printSample.rgb, printSample.a);
+    }
 
     // 8. Back Center Fin physical ribbing (`styles.css:776-786`, z-index: 2 over back print, below barcode)
     if (isBack > 0.5 && uv.y < 0.775) {
@@ -217,9 +227,9 @@ CCProgram foil-fs %{
         float finLight = exp(-pow((finU - 0.45) / 0.24, 2.0)) * 0.24;
         float finEdgeDark = (1.0 - smoothstep(0.0, 0.28, finU)) * 0.36 + smoothstep(0.72, 1.0, finU) * 0.28;
         float finRibs = (1.0 - smoothstep(0.25, 0.45, fract(uv.y * 220.0))) * 0.20;
-        col = mix(col, vec3(0.0), finEdgeDark * finMask * 0.85);
-        col = mix(col, vec3(1.0), finLight * finMask * 0.80);
-        col = mix(col, vec3(0.0), finRibs * finMask * 0.85);
+        col = mix(col, vec3(0.0), finEdgeDark * finMask * 0.85 * rimWeight);
+        col = mix(col, vec3(1.0), finLight * finMask * 0.80 * foilIntensity);
+        col = mix(col, vec3(0.0), finRibs * finMask * 0.85 * rimWeight);
       }
     }
 
@@ -231,10 +241,10 @@ CCProgram foil-fs %{
                     - smoothstep(0.44, 0.56, glintCoord) * 0.24;
     glintBand = clamp(glintBand, 0.0, 1.0);
     float glintVMask = smoothstep(0.06, 0.13, uv.y) * (1.0 - smoothstep(0.87, 0.94, uv.y));
-    float glintAlpha = glintBand * glintVMask * glintOpacity * 0.55;
-    col = blendSoftLight(col, vec3(1.0), glintAlpha);
+    float glintAlpha = glintBand * glintVMask * glintOpacity * 0.55 * foilIntensity;
+    col = blendSoftLight(col, vec3(1.0), clamp(glintAlpha, 0.0, 1.0));
     // Subtle direct metallic sheen so glint stays legible over dark themes like OBSIDIAN
-    col = clamp(col + vec3(0.14) * glintBand * glintVMask * glintOpacity, 0.0, 1.0);
+    col = clamp(col + vec3(0.14 * foilIntensity) * glintBand * glintVMask * glintOpacity, 0.0, 1.0);
 
     // 10. Dynamic strip curl shade overlay (`styles.css:997-1003`: #080a16)
     col = mix(col, vec3(0.031, 0.039, 0.086), clamp(shadeParams.x, 0.0, 1.0));

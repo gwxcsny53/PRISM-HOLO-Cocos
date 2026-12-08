@@ -216,6 +216,8 @@ export class CardMotionController {
     private card: CardDefinition;
     private variant: CardFoilVariant = 'none';
     private reducedMotion = false;
+    private autoRevealMode: 'common-none' | 'none' | 'all' = 'common-none';
+    private allowZoom = true;
     private hoverTargetActive = false;
     private paused = false;
     public externalDisplayMode: 'normal' | 'retreat-for-zoom' = 'normal';
@@ -515,7 +517,24 @@ export class CardMotionController {
         this.autoFlipDueSec = Number.POSITIVE_INFINITY;
     }
 
+    public setAutoRevealMode(mode: 'common-none' | 'none' | 'all'): void {
+        this.autoRevealMode = mode;
+    }
+
+    public getAutoRevealMode(): 'common-none' | 'none' | 'all' {
+        return this.autoRevealMode;
+    }
+
+    public setAllowZoom(allowed: boolean): void {
+        this.allowZoom = Boolean(allowed);
+        if (!this.allowZoom && this.zoomed) {
+            this.zoomed = false;
+        }
+    }
+
     public shouldAutoFlip(): boolean {
+        if (this.autoRevealMode === 'none') return false;
+        if (this.autoRevealMode === 'all') return true;
         return Boolean(RARITY_META[this.card.rarity].autoFlip) && this.variant === 'none';
     }
 
@@ -588,6 +607,13 @@ export class CardMotionController {
         if (!this.revealed) {
             this.reveal();
             return 'revealed';
+        }
+        if (!this.allowZoom) {
+            if (this.zoomed) {
+                this.zoomed = false;
+                return 'unzoomed';
+            }
+            return 'ignored';
         }
         if (this.clockSec - this.flippedAt < ZOOM_CLICK_GUARD_SEC) {
             return 'cooldown';

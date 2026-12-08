@@ -200,6 +200,7 @@ export class RibbonJetController {
     };
 
     private readonly rng: () => number;
+    private palette: readonly string[] = RAINBOW_PALETTE;
     private readonly springPool: SpringValue[] = [];
     private readonly activeIndicesScratch: number[] = [];
     private readonly tmpPtA: RibbonPoint2D = { x: 0, y: 0 };
@@ -263,6 +264,24 @@ export class RibbonJetController {
         return min + (max - min) * this.rng();
     }
 
+    public setPalette(palette?: readonly string[]): void {
+        this.palette = palette && palette.length > 0 ? [...palette] : RAINBOW_PALETTE;
+        const palLen = this.palette.length;
+        for (let j = 0; j < this.bands.length; j++) {
+            const b = this.bands[j];
+            const colorHex = this.palette[(j + this.colorOffset) % palLen];
+            const hotColorHex = lightenHex(colorHex, 0.7);
+            b.colorHex = colorHex;
+            b.hotColorHex = hotColorHex;
+            b.tipRgb = hexToRgb01(colorHex);
+            b.hotRgb = hexToRgb01(hotColorHex);
+        }
+    }
+
+    public getPalette(): readonly string[] {
+        return this.palette;
+    }
+
     /**
      * Full per-pack reset (`initLightJet` + `newPack` reset, `main.js:683-747, 1660-1684`).
      * Re-randomizes colorOffset, edge angle jitter, edge phases, and mote seeds.
@@ -274,8 +293,9 @@ export class RibbonJetController {
         const safePackW = Math.max(24, Number.isFinite(metrics.packWidthCss) ? metrics.packWidthCss : 280);
         const safePackH = Math.max(32, Number.isFinite(metrics.packHeightCss) ? metrics.packHeightCss : 406);
         const unit = safePackW / 100;
+        const palLen = Math.max(1, this.palette.length);
 
-        this.colorOffset = Math.floor(clamp(this.rng(), 0, 0.999999999) * 7);
+        this.colorOffset = Math.floor(clamp(this.rng(), 0, 0.999999999) * palLen);
         this.jetStartY = 62.5 + (((TEAR_MAX_Y - TEAR_BASE_Y) / 100) * safePackH) / unit;
         this.jetRadius0 = Math.max(1, JET_ORIGIN_Y - this.jetStartY);
 
@@ -297,7 +317,7 @@ export class RibbonJetController {
             const b = this.bands[j];
             const left = this.edges[j];
             const right = this.edges[j + 1];
-            const colorHex = RAINBOW_PALETTE[(j + this.colorOffset) % 7];
+            const colorHex = this.palette[(j + this.colorOffset) % palLen];
             const hotColorHex = lightenHex(colorHex, 0.7);
             b.midX = (left.ox + right.ox) * 0.5;
             b.gradX = (left.x + right.x) * 0.5;

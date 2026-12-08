@@ -214,6 +214,19 @@ function createEmptyRing(): ShockRing {
     };
 }
 
+export interface ParticleCustomizationConfig {
+    readonly confettiEnabled?: boolean;
+    readonly confettiNormalPalette?: readonly string[];
+    readonly confettiGodPalette?: readonly string[];
+    readonly confettiCountScale?: number;
+    readonly sparksEnabled?: boolean;
+    readonly sparksPalette?: readonly string[] | null;
+    readonly sparksCountScale?: number;
+    readonly shockwaveEnabled?: boolean;
+    readonly shockwaveColorOverride?: string | null;
+    readonly shockwaveIntensity?: number;
+}
+
 /**
  * Stateful, allocation-free-in-hot-loop particle simulation controller.
  */
@@ -226,6 +239,17 @@ export class OpeningParticleController {
     private readonly rng: () => number;
     private readonly revealedKeys = new Set<string>();
     private readonly tmpStagePos: [number, number, number] = [0, 0, 0];
+
+    private confettiEnabled = true;
+    private confettiNormalPalette: readonly string[] | null = null;
+    private confettiGodPalette: readonly string[] | null = null;
+    private confettiCountScale = 1;
+    private sparksEnabled = true;
+    private sparksPalette: readonly string[] | null = null;
+    private sparksCountScale = 1;
+    private shockwaveEnabled = true;
+    private shockwaveColorOverride: string | null = null;
+    private shockwaveIntensity = 1;
 
     public currentGeneration = 0;
     private lastBurstGeneration = -1;
@@ -336,16 +360,52 @@ export class OpeningParticleController {
         this.configureConfettiPool(openingGeneration, isGodPack, coarsePointer);
     }
 
+    public setCustomization(cfg?: ParticleCustomizationConfig): void {
+        this.confettiEnabled = cfg?.confettiEnabled ?? true;
+        this.confettiNormalPalette =
+            cfg?.confettiNormalPalette && cfg.confettiNormalPalette.length > 0 ? [...cfg.confettiNormalPalette] : null;
+        this.confettiGodPalette =
+            cfg?.confettiGodPalette && cfg.confettiGodPalette.length > 0 ? [...cfg.confettiGodPalette] : null;
+        this.confettiCountScale =
+            cfg?.confettiCountScale !== undefined && Number.isFinite(cfg.confettiCountScale)
+                ? clamp(cfg.confettiCountScale, 0, 1)
+                : 1;
+        this.sparksEnabled = cfg?.sparksEnabled ?? true;
+        this.sparksPalette =
+            cfg?.sparksPalette && cfg.sparksPalette.length > 0 ? [...cfg.sparksPalette] : null;
+        this.sparksCountScale =
+            cfg?.sparksCountScale !== undefined && Number.isFinite(cfg.sparksCountScale)
+                ? clamp(cfg.sparksCountScale, 0, 1)
+                : 1;
+        this.shockwaveEnabled = cfg?.shockwaveEnabled ?? true;
+        this.shockwaveColorOverride = cfg?.shockwaveColorOverride ?? null;
+        this.shockwaveIntensity =
+            cfg?.shockwaveIntensity !== undefined && Number.isFinite(cfg.shockwaveIntensity)
+                ? clamp(cfg.shockwaveIntensity, 0, 2)
+                : 1;
+    }
+
     /** Configures confetti slots cleanly without resetting `lastBurstGeneration` idempotency. */
     private configureConfettiPool(openingGeneration: number, isGodPack: boolean, coarsePointer: boolean): void {
         this.preparedGeneration = openingGeneration;
-        const count = getConfettiPoolCount(coarsePointer, isGodPack);
+        if (!this.confettiEnabled || this.confettiCountScale <= 0) {
+            this.preparedConfettiCount = 0;
+            return;
+        }
+        const rawCount = getConfettiPoolCount(coarsePointer, isGodPack);
+        const count = this.confettiCountScale >= 1 ? rawCount : Math.round(rawCount * this.confettiCountScale);
+        if (count <= 0) {
+            this.preparedConfettiCount = 0;
+            return;
+        }
         while (this.confetti.length < count && this.confetti.length < MAX_CONFETTI_CAP) {
             this.confetti.push(createEmptyConfetti());
         }
         this.preparedConfettiCount = Math.min(count, this.confetti.length);
 
-        const colors = getConfettiPalette(isGodPack);
+        const colors = isGodPack
+            ? this.confettiGodPalette ?? getConfettiPalette(true)
+            : this.confettiNormalPalette ?? getConfettiPalette(false);
         for (let i = 0; i < this.preparedConfettiCount; i++) {
             const bit = this.confetti[i];
             const color = colors[i % colors.length];
@@ -415,11 +475,14 @@ export class OpeningParticleController {
         generation = this.currentGeneration,
     ): number {
         if (generation !== this.currentGeneration) return 0;
-        if (this.reducedMotion || !Number.isFinite(sx) || !Number.isFinite(sy)) return 0;
-        const count = Math.max(0, Math.floor(overrideCount ?? preset.count));
-        if (count === 0) return 0;
+        if (this.reducedMotion || !this.sparksEnabled || this.sparksCountScale <= 0) return 0;
+        if (!Number.isFinite(sx) || !Number.isFinite(sy)) return 0;
+        const rawCount = Math.max(0, Math.floor(overrideCount ?? preset.count));
+        const count = this.sparksCountScale >= 1 ? rawCount : Math.round(rawCount * this.sparksCountScale);
+        if (count <= 0) return 0;
 
         this.recordOriginMarker(sx, sy, source);
+        const palette = this.sparksPalette && this.sparksPalette.length > 0 ? this.sparksPalette : preset.colors;
 
         let emitted = 0;
         for (let n = 0; n < count; n++) {
@@ -431,7 +494,7 @@ export class OpeningParticleController {
 
             const ang = this.rand(0, Math.PI * 2);
             const spd = this.rand(preset.speedMin, preset.speedMax);
-            const col = this.pickOne(preset.colors);
+            const col = this.pickOne(palette);
 
             slot.x = sx;
             slot.y = sy;
@@ -473,21 +536,23 @@ export class OpeningParticleController {
         generation: number,
     ): boolean {
         if (generation !== this.currentGeneration) return false;
-        if (this.reducedMotion || !Number.isFinite(sx) || !Number.isFinite(sy)) return false;
+        if (this.reducedMotion || !this.shockwaveEnabled || this.shockwaveIntensity <= 0) return false;
+        if (!Number.isFinite(sx) || !Number.isFinite(sy)) return false;
         const ring = this.allocRingSlot();
         if (!ring) {
             this.droppedParticleCount++;
             return false;
         }
+        const resolvedColor = this.shockwaveColorOverride ?? color;
         ring.x = sx;
         ring.y = sy;
         ring.r0 = r0;
         ring.r1 = r1;
         ring.age = age;
         ring.life = Math.max(0.01, life);
-        ring.color = color;
-        ring.rgb = parseHexColor01(color);
-        ring.width = width;
+        ring.color = resolvedColor;
+        ring.rgb = parseHexColor01(resolvedColor);
+        ring.width = width * clamp(this.shockwaveIntensity, 0.25, 2);
         ring.active = true;
         ring.emissionSource = source;
         ring.openingGeneration = generation;
@@ -539,46 +604,48 @@ export class OpeningParticleController {
         if (reducedMotion) return;
 
         // Re-ensure confetti pool matches current deck/pointer settings without resetting idempotency
-        if (this.preparedGeneration !== openingGeneration || this.preparedConfettiCount === 0) {
+        if (this.confettiEnabled && this.confettiCountScale > 0 && (this.preparedGeneration !== openingGeneration || this.preparedConfettiCount === 0)) {
             this.configureConfettiPool(openingGeneration, isGodPack, coarsePointer);
         }
 
         // Launch confetti (`main.js:896-922`)
-        const vwScale = clamp(viewportWidthCss / 1000, 0.5, 1);
-        for (let i = 0; i < this.preparedConfettiCount; i++) {
-            const bit = this.confetti[i];
-            if (bit.launched && bit.openingGeneration === openingGeneration) continue;
+        if (this.confettiEnabled && this.confettiCountScale > 0) {
+            const vwScale = clamp(viewportWidthCss / 1000, 0.5, 1);
+            for (let i = 0; i < this.preparedConfettiCount; i++) {
+                const bit = this.confetti[i];
+                if (bit.launched && bit.openingGeneration === openingGeneration) continue;
 
-            const lx = this.rand(6, 94);
-            const termVel = 260 + 400 * Math.pow(this.rng(), 1.5);
-            const dxSign = lx > 50 ? 1 : lx < 50 ? -1 : 0;
+                const lx = this.rand(6, 94);
+                const termVel = 260 + 400 * Math.pow(this.rng(), 1.5);
+                const dxSign = lx > 50 ? 1 : lx < 50 ? -1 : 0;
 
-            bit.insidePouch = true;
-            bit.launched = true;
-            bit.active = true;
-            bit.openingGeneration = openingGeneration;
-            bit.lx = lx;
-            bit.ly = tearYAt(contour, lx) + this.rand(1, 16);
-            bit.lz = this.rand(4.5, 7.0);
-            bit.upSpeed = this.rand(900, 2550);
-            bit.spreadAngle = ((lx - 50) / 50 + this.rand(-0.5, 0.5)) * vwScale;
-            bit.burstSpeed = this.rand(520, 2650);
-            bit.rot = this.rand(0, 360);
-            bit.rot0 = bit.rot;
-            bit.spin = this.rand(-700, 700);
-            bit.dragCoeff = 2600 / (termVel * termVel);
-            bit.flutterAmp = this.rand(900, 2500);
-            bit.driftX = dxSign * this.rand(-180, 880);
-            bit.scale = this.rand(0.9, 1.85);
-            bit.phase = this.rand(0, Math.PI * 2);
-            bit.age = i < 48 ? 0 : -this.rand(0, 0.22);
-            bit.x = 0;
-            bit.y = 0;
-            bit.z = 0;
-            bit.vx = 0;
-            bit.vy = 0;
-            bit.vz = 0;
-            this.totalLaunchedConfetti++;
+                bit.insidePouch = true;
+                bit.launched = true;
+                bit.active = true;
+                bit.openingGeneration = openingGeneration;
+                bit.lx = lx;
+                bit.ly = tearYAt(contour, lx) + this.rand(1, 16);
+                bit.lz = this.rand(4.5, 7.0);
+                bit.upSpeed = this.rand(900, 2550);
+                bit.spreadAngle = ((lx - 50) / 50 + this.rand(-0.5, 0.5)) * vwScale;
+                bit.burstSpeed = this.rand(520, 2650);
+                bit.rot = this.rand(0, 360);
+                bit.rot0 = bit.rot;
+                bit.spin = this.rand(-700, 700);
+                bit.dragCoeff = 2600 / (termVel * termVel);
+                bit.flutterAmp = this.rand(900, 2500);
+                bit.driftX = dxSign * this.rand(-180, 880);
+                bit.scale = this.rand(0.9, 1.85);
+                bit.phase = this.rand(0, Math.PI * 2);
+                bit.age = i < 48 ? 0 : -this.rand(0, 0.22);
+                bit.x = 0;
+                bit.y = 0;
+                bit.z = 0;
+                bit.vx = 0;
+                bit.vy = 0;
+                bit.vz = 0;
+                this.totalLaunchedConfetti++;
+            }
         }
 
         // Twin burst shock rings (`main.js:1770-1773`)

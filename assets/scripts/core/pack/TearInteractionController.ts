@@ -130,6 +130,7 @@ export class TearInteractionController {
     private dragSession: TearDragSession | null = null;
     private readonly gestures = new Map<number, PointerGestureRecord>();
     private lastGesture: PointerGestureRecord | null = null;
+    private tearMode: 'drag' | 'tap-to-open' = 'drag';
     private feedback: MascotFeedbackFlags = {
         tugging: false,
         tearing: false,
@@ -140,6 +141,14 @@ export class TearInteractionController {
     constructor(sequence: TearSequenceController, rng: () => number = Math.random) {
         this.sequence = sequence;
         this.rng = rng;
+    }
+
+    public setTearMode(mode: 'drag' | 'tap-to-open'): void {
+        this.tearMode = mode;
+    }
+
+    public getTearMode(): 'drag' | 'tap-to-open' {
+        return this.tearMode;
     }
 
     public getDragSession(): TearDragSession | null {
@@ -270,10 +279,15 @@ export class TearInteractionController {
         packHeightCss: number,
     ): boolean {
         const record = this.gestures.get(evt.pointerId);
+        const moveThreshold = this.tearMode === 'tap-to-open' ? 18 : 6;
         if (record && !record.moved) {
-            if (Math.hypot(evt.clientX - record.startX, evt.clientY - record.startY) >= 6) {
+            if (Math.hypot(evt.clientX - record.startX, evt.clientY - record.startY) >= moveThreshold) {
                 record.moved = true;
             }
+        }
+
+        if (this.tearMode === 'tap-to-open') {
+            return false;
         }
 
         const session = this.dragSession;

@@ -19,7 +19,7 @@ import {
     type StarfieldPatternSpec,
     type WindowLayerSpec,
 } from '../card/CardData';
-import { PACK_THEMES } from '../pack/PackThemeData';
+import { PACK_THEMES, type PackTheme } from '../pack/PackThemeData';
 import type {
     CardDefinitionProvider,
     OpeningCardSnapshot,
@@ -50,12 +50,21 @@ export interface ThemeResolutionError {
 
 /**
  * Resolves a theme code, theme name, or legacy S2/S3.1 alias (`prism-blue` / `solar-gold`)
- * to the authoritative `PACK_THEMES` index while preserving exact legacy visual colors.
+ * against the supplied per-instance `themeCatalog` (default `PACK_THEMES`).
  */
-export function resolvePackTheme(themeId?: string): ThemeResolution | ThemeResolutionError {
+export function resolvePackTheme(
+    themeId?: string,
+    themeCatalog: readonly PackTheme[] = PACK_THEMES,
+    defaultThemeId?: string,
+): ThemeResolution | ThemeResolutionError {
+    const catalog = themeCatalog.length > 0 ? themeCatalog : PACK_THEMES;
     if (themeId === undefined) {
-        const def = PACK_THEMES[2];
-        return { ok: true, themeIndex: 2, themeCode: def.code };
+        if (defaultThemeId !== undefined) {
+            return resolvePackTheme(defaultThemeId, catalog);
+        }
+        const vltIdx = catalog.findIndex((t) => t.code.toUpperCase() === 'VLT-03');
+        const idx = vltIdx >= 0 ? vltIdx : Math.min(2, catalog.length - 1);
+        return { ok: true, themeIndex: idx, themeCode: catalog[idx].code };
     }
     if (typeof themeId !== 'string') {
         return { ok: false, message: `Invalid themeId type: ${typeof themeId}` };
@@ -66,24 +75,25 @@ export function resolvePackTheme(themeId?: string): ThemeResolution | ThemeResol
     }
 
     // Legacy compatibility aliases preserving exact S2/S3.1 visual mapping (`PackOpeningController.ts:1163`)
+    let lookupTarget = trimmed;
     if (trimmed === 'prism-blue') {
-        return { ok: true, themeIndex: 2, themeCode: PACK_THEMES[2].code };
-    }
-    if (trimmed === 'solar-gold') {
-        return { ok: true, themeIndex: 1, themeCode: PACK_THEMES[1].code };
+        lookupTarget = 'VLT-03';
+    } else if (trimmed === 'solar-gold') {
+        lookupTarget = 'CRM-02';
     }
 
-    const upper = trimmed.toUpperCase();
-    for (let i = 0; i < PACK_THEMES.length; i++) {
-        const t = PACK_THEMES[i];
+    const upper = lookupTarget.toUpperCase();
+    for (let i = 0; i < catalog.length; i++) {
+        const t = catalog[i];
         if (t.code.toUpperCase() === upper || t.name.toUpperCase() === upper) {
             return { ok: true, themeIndex: i, themeCode: t.code };
         }
     }
 
+    const validCodes = catalog.map((t) => t.code).join(', ');
     return {
         ok: false,
-        message: `Unknown pack themeId "${trimmed}". Expected one of CBL-01, CRM-02, VLT-03, EMR-04, OBS-05, RSE-06, prism-blue, solar-gold.`,
+        message: `Unknown pack themeId "${trimmed}". Expected one of ${validCodes}, prism-blue, solar-gold.`,
     };
 }
 
@@ -223,6 +233,8 @@ export function validateAndBuildPackOpeningData(
     options: {
         catalog?: CardDefinitionProvider;
         sessionId: string;
+        themes?: readonly PackTheme[];
+        defaultThemeId?: string;
     },
 ): ValidateRequestResult {
     const sessionId = options.sessionId;
@@ -240,7 +252,7 @@ export function validateAndBuildPackOpeningData(
         errors.push('packId must be a non-empty string');
     }
 
-    const themeRes = resolvePackTheme(request.themeId);
+    const themeRes = resolvePackTheme(request.themeId, options.themes, options.defaultThemeId);
     if (!themeRes.ok) {
         errors.push(themeRes.message);
     }

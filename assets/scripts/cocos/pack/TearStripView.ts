@@ -68,6 +68,8 @@ export class TearStripView {
     private lastProgress = -1;
     private lastDirection: TearDirection = 1;
     private lastSliceCount: TearSliceCount = 12;
+    private artworkModeFlag = 0;
+    private foilIntensity = 1;
 
     private totalVertices = 0;
     private totalIndices = 0;
@@ -153,7 +155,11 @@ export class TearStripView {
         modeParams: Vec4,
         frontPrintTex: Texture2D,
         creaseTex?: Texture2D,
+        artworkMode = false,
+        foilIntensity = 1,
     ): void {
+        this.artworkModeFlag = artworkMode ? 1 : 0;
+        this.foilIntensity = foilIntensity;
         for (let i = 0; i < this.slots.length; i++) {
             const fm = this.slots[i].frontMat;
             fm.setProperty('baseColor', baseColor);
@@ -161,6 +167,8 @@ export class TearStripView {
             fm.setProperty('shadowColor', shadowColor);
             fm.setProperty('modeParams', modeParams);
             fm.setProperty('printMap', frontPrintTex);
+            this.tmpShadeParams.set(this.slots[i].frontShade, this.artworkModeFlag, this.foilIntensity, 0);
+            fm.setProperty('shadeParams', this.tmpShadeParams);
             if (creaseTex) {
                 fm.setProperty('creaseMap', creaseTex);
             }
@@ -299,7 +307,7 @@ export class TearStripView {
 
             slot.frontShade = pose.frontShade;
             slot.backShade = pose.backShade;
-            this.tmpShadeParams.set(pose.frontShade, 0, 0, 0);
+            this.tmpShadeParams.set(pose.frontShade, this.artworkModeFlag, this.foilIntensity, 0);
             slot.frontMat.setProperty('shadeParams', this.tmpShadeParams);
             this.tmpLipMode.set(0, glintX, pose.frontShade, 0);
             slot.lipMat.setProperty('modeParams', this.tmpLipMode);

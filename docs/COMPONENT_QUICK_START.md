@@ -103,7 +103,54 @@ export class MyGameController extends Component {
 
 ---
 
-## 3. 自定义卡牌目录与自定义贴图（`CardDefinitionProvider` & `CompositeOpeningAssetProvider`）
+## 3. 外观定制与事件接管（S4.2 新增）
+
+无需改动组件源码，即可在 `initialize({ presentation, audioSink, hostInput })` 中整体定制卡包皮肤、卡牌光学、粒子/HUD 与输入模式：
+
+```ts
+import {
+    MINIMAL_OPENING_PRESENTATION,
+    type OpeningPresentationConfig,
+} from '../core/opening/OpeningPresentationConfig';
+
+const presentation: OpeningPresentationConfig = {
+    pack: {
+        mode: 'artwork',
+        frontArtworkPath: 'mygame/pack_front',
+        foilIntensity: 0.9,
+        mascot: { mode: 'hidden' },
+    },
+    holo: {
+        palette: ['#f5d76e', '#6df2a7', '#2bc47d', '#a8ffcf', '#ffd97a'],
+        byRarity: { common: { enabled: false }, secret: { intensity: 1.4 } },
+    },
+    interaction: {
+        tearMode: 'tap-to-open',
+        autoReveal: 'none',
+    },
+    hud: {
+        buttons: { shake: false, themeBadge: false },
+        copy: { title: 'MY GAME // OPENING' },
+    },
+};
+
+await opening.initialize({
+    catalog: myCatalog,
+    assets: myAssetProvider,
+    presentation,
+    audioSink: myExternalAudioSink, // 可选：宿主接管全部 SFX
+    hostInput: {
+        suspend: () => { myInputEnabled = false; },
+        resume: () => { myInputEnabled = true; },
+    },
+});
+```
+
+> 低配设备可直接传入 `presentation: MINIMAL_OPENING_PRESENTATION`。完整字段约束、UV/封条对齐及 Shader 说明见 [COMPONENT_CUSTOMIZATION.md](file:///f:/proj/PRISM-HOLO-Cocos/docs/COMPONENT_CUSTOMIZATION.md)。
+
+---
+
+## 4. 自定义卡牌目录与自定义贴图（`CardDefinitionProvider` & `CompositeOpeningAssetProvider`）
 
 如果宿主不想完全依赖内置 `CARD_POOL`，可注入自定义 `CardDefinitionProvider` 和 `CompositeOpeningAssetProvider`：
 
@@ -140,7 +187,7 @@ await opening.initialize({
 
 ---
 
-## 4. 隐藏默认 HUD 并挂载宿主自定义退出/控制按钮
+## 5. 隐藏默认 HUD 并挂载宿主自定义退出/控制按钮
 
 若宿主不希望显示内置的“一键翻开 / 再开一包 / 声音 / 退出”UI，可设置 `showDefaultHud: false`，并通过 `getHostHudContainer()` 将宿主按钮挂在 `ModalInputBlocker`（`BlockInputEvents`）之上：
 
@@ -160,10 +207,11 @@ if (slot) {
 
 ---
 
-## 5. 图层、相机冲突与常见问题排查
+## 6. 图层、相机冲突与常见问题排查
 
 | 现象 / 错误码 | 原因 | 解决方法 |
 | --- | --- | --- |
+| `INVALID_CONFIG` | `initialize({ presentation })` 包含未知字段（含原型链键）、越界数字、非法色值、非法资源路径或无效 `defaultThemeId` | 检查 `OpeningError.field` 报错路径并对照 [COMPONENT_CUSTOMIZATION.md](file:///f:/proj/PRISM-HOLO-Cocos/docs/COMPONENT_CUSTOMIZATION.md)。 |
 | `LAYER_CONFLICT` | 宿主相机 `visibility` 与组件默认占用层（`EDITOR = 1<<22`、`GIZMOS = 1<<21`、`SCENE_GIZMO = 1<<24`）重叠，或 `cameraPriorityBase` 不高于宿主相机 | 在 `initialize({ renderConfig: { stage3DLayer, particleLayer, uiLayer, cameraPriorityBase } })` 中改用宿主未占用的图层位掩码与更高优先级。 |
 | `CANVAS_OCCUPIED` | 同一页面内已有另一 `PrismPackOpeningComponent` 实例持有 `GameCanvas` 独占输入租约 | 等待前一实例 `close()` / `cancel()` 后再 `play()`。 |
 | `INVALID_REQUEST` | `cards` 长度不为 5、缺少 `packId`、包含不存在的 `cardId`、`themeId` 非法或重复自定义 `instanceId` | 检查输入参数与 `CardDefinitionProvider`。组件不会静默回退成默认 Mochi 卡。 |
@@ -172,4 +220,4 @@ if (slot) {
 
 ---
 
-更多细节见：[COMPONENT_API.md](file:///f:/proj/PRISM-HOLO-Cocos/docs/COMPONENT_API.md) · 参考示例：[OpeningHostDemoController.ts](file:///f:/proj/PRISM-HOLO-Cocos/assets/scripts/demo/OpeningHostDemoController.ts) · 示例场景：[OpeningHostDemo.scene](file:///f:/proj/PRISM-HOLO-Cocos/assets/scenes/OpeningHostDemo.scene)。
+更多细节见：[COMPONENT_API.md](file:///f:/proj/PRISM-HOLO-Cocos/docs/COMPONENT_API.md) · [COMPONENT_CUSTOMIZATION.md](file:///f:/proj/PRISM-HOLO-Cocos/docs/COMPONENT_CUSTOMIZATION.md) · 参考示例：[OpeningHostDemoController.ts](file:///f:/proj/PRISM-HOLO-Cocos/assets/scripts/demo/OpeningHostDemoController.ts) · [VerdantRelicTheme.ts](file:///f:/proj/PRISM-HOLO-Cocos/assets/scripts/demo/VerdantRelicTheme.ts)。

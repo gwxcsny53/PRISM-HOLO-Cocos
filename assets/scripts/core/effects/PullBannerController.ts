@@ -42,14 +42,76 @@ export interface PullBannerFrame {
     showCount: number;
 }
 
+export interface PullBannerConfig {
+    readonly enabled?: boolean;
+    readonly ultraKicker?: string;
+    readonly ultraTitleTemplate?: string;
+    readonly secretKicker?: string;
+    readonly secretTitleTemplate?: string;
+    readonly godKicker?: string;
+    readonly godAllHighTitle?: string;
+    readonly godMixedTitle?: string;
+    readonly variantLabels?: Partial<Record<CardFoilVariant, string>>;
+    readonly durationMs?: number;
+    readonly godDurationMs?: number;
+}
+
+function formatBannerTemplate(template: string, name: string, variantSuffix: string): string {
+    return template.split('{name}').join(name).split('{variant}').join(variantSuffix);
+}
+
 export class PullBannerController {
     private visible = false;
+    private enabled = true;
     private kicker = '';
     private title = '';
     private elapsedSec = 0;
     private durationSec = DEFAULT_BANNER_DURATION_MS / 1000;
     private reducedMotion = false;
     private showCount = 0;
+
+    private config: Required<Omit<PullBannerConfig, 'enabled' | 'variantLabels'>> & {
+        variantLabels: Record<CardFoilVariant, string>;
+    } = {
+        ultraKicker: 'ULTRA RARE HIT',
+        ultraTitleTemplate: '超稀有金卡 · {name}{variant}',
+        secretKicker: 'SECRET RARE DISCOVERED',
+        secretTitleTemplate: '秘藏幻彩出货 · {name}{variant}',
+        godKicker: 'GOD PACK TRIGGERED',
+        godAllHighTitle: '欧皇全闪包降临 · 5 张全高罕悬念卡',
+        godMixedTitle: '幻彩高光卡包降临',
+        variantLabels: { ...FOIL_VARIANT_LABELS },
+        durationMs: DEFAULT_BANNER_DURATION_MS,
+        godDurationMs: GOD_PACK_BANNER_DURATION_MS,
+    };
+
+    public setConfig(cfg?: PullBannerConfig): void {
+        this.enabled = cfg?.enabled ?? true;
+        if (!this.enabled) {
+            this.hide();
+        }
+        if (!cfg) return;
+        if (cfg.ultraKicker !== undefined) this.config.ultraKicker = cfg.ultraKicker;
+        if (cfg.ultraTitleTemplate !== undefined) this.config.ultraTitleTemplate = cfg.ultraTitleTemplate;
+        if (cfg.secretKicker !== undefined) this.config.secretKicker = cfg.secretKicker;
+        if (cfg.secretTitleTemplate !== undefined) this.config.secretTitleTemplate = cfg.secretTitleTemplate;
+        if (cfg.godKicker !== undefined) this.config.godKicker = cfg.godKicker;
+        if (cfg.godAllHighTitle !== undefined) this.config.godAllHighTitle = cfg.godAllHighTitle;
+        if (cfg.godMixedTitle !== undefined) this.config.godMixedTitle = cfg.godMixedTitle;
+        if (cfg.variantLabels !== undefined) {
+            this.config.variantLabels = { ...FOIL_VARIANT_LABELS, ...cfg.variantLabels };
+        }
+        if (cfg.durationMs !== undefined && Number.isFinite(cfg.durationMs)) {
+            this.config.durationMs = Math.max(100, cfg.durationMs);
+        }
+        if (cfg.godDurationMs !== undefined && Number.isFinite(cfg.godDurationMs)) {
+            this.config.godDurationMs = Math.max(100, cfg.godDurationMs);
+        }
+    }
+
+    public isEnabled(): boolean {
+        return this.enabled;
+    }
 
     public setReducedMotion(enabled: boolean): void {
         this.reducedMotion = enabled;
@@ -60,7 +122,8 @@ export class PullBannerController {
     }
 
     /** Shows or immediately replaces any active pull banner (`main.js:170-178`). */
-    public show(kicker: string, title: string, durationMs = DEFAULT_BANNER_DURATION_MS): void {
+    public show(kicker: string, title: string, durationMs = this.config.durationMs): void {
+        if (!this.enabled) return;
         this.visible = true;
         this.kicker = kicker;
         this.title = title;
@@ -71,24 +134,34 @@ export class PullBannerController {
 
     /** Shows God Pack banner on burst (`main.js:1740-1742`). */
     public showGodPackBanner(allHighRarity = true): void {
+        if (!this.enabled) return;
         if (allHighRarity) {
-            this.show('GOD PACK TRIGGERED', '欧皇全闪包降临 · 5 张全高罕悬念卡', GOD_PACK_BANNER_DURATION_MS);
+            this.show(this.config.godKicker, this.config.godAllHighTitle, this.config.godDurationMs);
         } else {
-            this.show('GOD PACK TRIGGERED', '幻彩高光卡包降临', GOD_PACK_BANNER_DURATION_MS);
+            this.show(this.config.godKicker, this.config.godMixedTitle, this.config.godDurationMs);
         }
     }
 
     /** Shows Ultra / Secret pull banner on card reveal (`main.js:1233-1238`). */
     public showCardPullBanner(cardDef: CardDefinition, foilVariant: CardFoilVariant): boolean {
+        if (!this.enabled) return false;
         if (cardDef.rarity !== 'secret' && cardDef.rarity !== 'ultra') {
             return false;
         }
-        const variantLabel = foilVariant !== 'none' ? FOIL_VARIANT_LABELS[foilVariant] : '';
+        const variantLabel = foilVariant !== 'none' ? this.config.variantLabels[foilVariant] : '';
         const foilSuffix = variantLabel ? ` (${variantLabel})` : '';
         if (cardDef.rarity === 'secret') {
-            this.show('SECRET RARE DISCOVERED', `秘藏幻彩出货 · ${cardDef.name}${foilSuffix}`, DEFAULT_BANNER_DURATION_MS);
+            this.show(
+                this.config.secretKicker,
+                formatBannerTemplate(this.config.secretTitleTemplate, cardDef.name, foilSuffix),
+                this.config.durationMs,
+            );
         } else {
-            this.show('ULTRA RARE HIT', `超稀有金卡 · ${cardDef.name}${foilSuffix}`, DEFAULT_BANNER_DURATION_MS);
+            this.show(
+                this.config.ultraKicker,
+                formatBannerTemplate(this.config.ultraTitleTemplate, cardDef.name, foilSuffix),
+                this.config.durationMs,
+            );
         }
         return true;
     }

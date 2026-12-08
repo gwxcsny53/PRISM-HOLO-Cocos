@@ -9,6 +9,9 @@
 export type CardRarity = 'common' | 'rare' | 'holo' | 'ultra' | 'secret';
 export type CardFoilVariant = 'none' | 'reverse' | 'prism';
 
+export const CARD_RARITIES: readonly CardRarity[] = ['common', 'rare', 'holo', 'ultra', 'secret'];
+export const CARD_FOIL_VARIANTS: readonly CardFoilVariant[] = ['none', 'reverse', 'prism'];
+
 export const FOIL_VARIANT_LABELS: Record<CardFoilVariant, string> = {
     none: '',
     reverse: '逆闪异画',

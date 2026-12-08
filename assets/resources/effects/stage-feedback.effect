@@ -18,6 +18,7 @@ CCEffect %{
           blendDstAlpha: one
       properties:
         flareParams: { value: [0.0, 0.0, 0.0, 0.0] }
+        flareColor:  { value: [1.0, 1.0, 1.0, 0.0] }
   - name: pack-aura
     passes:
     - vert: stage-feedback-vs:vert
@@ -69,6 +70,8 @@ CCProgram stage-feedback-fs %{
   uniform StageFlareUniforms {
     // x: mode (0 = ultra, 1 = secret), y: opacity [0..0.96]
     vec4 flareParams;
+    // rgb: optional custom flash color, a: override flag (0=default gradient, 1=custom color)
+    vec4 flareColor;
     // rgb: aura rgb, a: base aura alpha
     vec4 auraColor;
     // x: effective opacity [0..1]
@@ -113,8 +116,9 @@ CCProgram stage-feedback-fs %{
 
     float effectiveAlpha = grad.a * opacity;
     if (effectiveAlpha < 0.001) discard;
+    vec3 outRgb = flareColor.a > 0.5 ? mix(grad.rgb, flareColor.rgb, 0.88) : grad.rgb;
     // Screen blend uses premultiplied RGB: blendSrc = one_minus_dst_color, blendDst = one
-    return CCFragOutput(vec4(grad.rgb * effectiveAlpha, 1.0));
+    return CCFragOutput(vec4(outRgb * effectiveAlpha, 1.0));
   }
 
   vec4 fragAura () {

@@ -2,7 +2,7 @@
 
 > **阶段**：S4.1（Component Decoupling & Host Integration）  
 > **引擎**：Cocos Creator 3.8.8（目标 `Web Desktop` / `Web Mobile`）  
-> **状态**：`COMPLETED`（待人工视觉、听感及交互验收，`COMP-A22: WAITING_USER`）  
+> **状态**：`PASS`（已获用户人工验收 16/16 PASS，`COMP-A22: PASS`）  
 > **前置基线**：S3.1 PASS（`docs/reports/PRISM-S3.1-report.md`）
 
 ---
@@ -175,7 +175,7 @@ assets/
 | COMP-A19 | 双端实际构建、宿主场景真实浏览器测试通过 | **PASS** | Creator 3.8.8 CLI 6 次构建全部 `EXIT=36`；无头 Chrome 桌面 + 移动（含横竖屏 resize）`VERIFY_S41_OK` |
 | COMP-A20 | 多轮播放/销毁、资源/性能统计及宿主快照完整 | **PASS** | Soak A（10 轮恒定 79 缓存纹理）与 Soak B（5 轮重建）及 `verify-s41-telemetry.json` 完整落盘 |
 | COMP-A21 | API/Quick Start/依赖清单、路线图、许可及 Git 检查 | **PASS** | `COMPONENT_QUICK_START.md`、`COMPONENT_API.md`（含 UUID 清单）、`TOTAL_METAS=111 DUP_UUIDS=0 MISSING_METAS=0` |
-| COMP-A22 | 用户人工视觉、听感、宿主交互与组件接入验收 | **WAITING_USER** | 见下方用户人工验收清单，等待用户手测并审查报告/源码 |
+| COMP-A22 | 用户人工视觉、听感、宿主交互与组件接入验收 | **PASS** | 用户人工验收 16/16 PASS（已确认，S4.2 基线审计收口） |
 
 ---
 
@@ -196,7 +196,7 @@ assets/
   - Tests & Docs：`tests/core/{audio-event-routing,card-catalog,card-spread,card-spread-interaction,pack-feedback}.test.mjs`、`docs/porting/{ROADMAP,RULE-PARITY-SPEC}.md`
 - **资源许可**：所有纳入仓库的着色器、内置角色纹理与卡包吉祥物纹理（`assets/resources/textures/`）遵循 MIT 协议（`assets/resources/textures/LICENSE-MIT-SimpleMkt.txt`）；原参考工程未修改且未引入专有品牌素材。
 
-### 待用户人工验收项（对应 `COMP-A22`）
-- [ ] 打开 `OpeningHostDemo.scene` 实机体验：空闲宿主自转与按键正常、传入 5 张测试卡与重复卡独立放大、God Pack 纯表现、自定义卡不串图、隐藏默认 HUD 后外部退出不穿透、取消/关闭后宿主恢复及手机竖屏/横屏适配。
-- [ ] 打开 `PackOpening.scene` 确认 5 组演示牌组、欧皇武装与音效无回归。
-- [ ] 审阅 `docs/COMPONENT_QUICK_START.md` 与 `docs/COMPONENT_API.md`，确认是否按预计继续下一阶段（S4.2 / S4.3 / S5）。
+### 用户人工验收项（对应 `COMP-A22`，已确认 16/16 PASS）
+- [x] 打开 `OpeningHostDemo.scene` 实机体验：空闲宿主自转与按键正常、传入 5 张测试卡与重复卡独立放大、God Pack 纯表现、自定义卡不串图、隐藏默认 HUD 后外部退出不穿透、取消/关闭后宿主恢复及手机竖屏/横屏适配。
+- [x] 打开 `PackOpening.scene` 确认 5 组演示牌组、欧皇武装与音效无回归。
+- [x] 审阅 `docs/COMPONENT_QUICK_START.md` 与 `docs/COMPONENT_API.md`，确认按计划推进至 S4.2。

@@ -18,7 +18,12 @@ CCEffect %{
         holoStyleB:   { value: [0.74, 1.48, 1.42, 4.0] }
         holoStyleC:   { value: [0.0, 0.0, 0.0, 1.0] }
         debugParams:  { value: [0.0, 2.0, 2.8, 0.0] }
-        fxParams:     { value: [1.0, 0.0, 0.0, 0.0] }
+        fxParams:     { value: [1.0, 1.0, 0.0, 0.0] }
+        rainbowStop0: { value: [1.000, 0.459, 0.659, 1.0] }
+        rainbowStop1: { value: [1.000, 0.820, 0.400, 1.0] }
+        rainbowStop2: { value: [0.620, 1.000, 0.529, 1.0] }
+        rainbowStop3: { value: [0.400, 0.890, 1.000, 1.0] }
+        rainbowStop4: { value: [0.612, 0.541, 1.000, 1.0] }
 }%
 
 CCProgram card-holo-vs %{
@@ -58,16 +63,21 @@ CCProgram card-holo-fs %{
     vec4 holoStyleB;   // x: brightness, y: contrast, z: saturate, w: rainbowBgScale
     vec4 holoStyleC;   // x: windowMaskOnly, y: beamMode (0=none,1=ultra,2=secret), z: glitterMainMask, w: glitterAfter
     vec4 debugParams;  // x: debugLayer (0..5), y: glitterRepeatX, z: glitterRepeatY, w: goldRimFlag
-    vec4 fxParams;     // x: charShadowAlpha (0..1), y/z/w: reserved
+    vec4 fxParams;     // x: charShadowAlpha (0..1), y: clearcoatScale (0..2, default 1.0), z/w: reserved
+    vec4 rainbowStop0;
+    vec4 rainbowStop1;
+    vec4 rainbowStop2;
+    vec4 rainbowStop3;
+    vec4 rainbowStop4;
   };
 
   vec3 sampleRainbowStop(float g) {
     float p = fract(g * 4.0) * 0.25;
-    vec3 c0 = vec3(1.000, 0.459, 0.659); // #ff75a8 0%
-    vec3 c1 = vec3(1.000, 0.820, 0.400); // #ffd166 5%
-    vec3 c2 = vec3(0.620, 1.000, 0.529); // #9eff87 10%
-    vec3 c3 = vec3(0.400, 0.890, 1.000); // #66e3ff 15%
-    vec3 c4 = vec3(0.612, 0.541, 1.000); // #9c8aff 20%
+    vec3 c0 = rainbowStop0.rgb;
+    vec3 c1 = rainbowStop1.rgb;
+    vec3 c2 = rainbowStop2.rgb;
+    vec3 c3 = rainbowStop3.rgb;
+    vec3 c4 = rainbowStop4.rgb;
     if (p < 0.05) return mix(c0, c1, p / 0.05);
     if (p < 0.10) return mix(c1, c2, (p - 0.05) / 0.05);
     if (p < 0.15) return mix(c2, c3, (p - 0.10) / 0.05);
@@ -231,7 +241,9 @@ CCProgram card-holo-fs %{
     float edgeMask = 1.0 - smoothstep(0.0, pxEdgeU * 2.0, min(v_uv.x, 1.0 - v_uv.x)) * smoothstep(0.0, pxEdgeV * 2.0, min(v_uv.y, 1.0 - v_uv.y));
     float topRim = (1.0 - smoothstep(0.0, pxEdgeV * 2.4, v_uv.y)) * 0.58;
     float botShade = (1.0 - smoothstep(0.0, pxEdgeV * 4.0, 1.0 - v_uv.y)) * 0.20;
-    float clearcoatWhiteA = clamp(spotA + topSheenA + streakA + edgeMask * 0.26 + topRim, 0.0, 0.92);
+    float clearcoatScale = clamp(fxParams.y, 0.0, 2.0);
+    float clearcoatWhiteA = clamp((spotA + topSheenA + streakA + edgeMask * 0.26 + topRim) * clearcoatScale, 0.0, 0.92);
+    float scaledBotShade = clamp(botShade * clearcoatScale, 0.0, 1.0);
 
     // Single-layer inspection outputs (`debugMode 1..5`)
     if (debugMode == 1) {
@@ -264,7 +276,7 @@ CCProgram card-holo-fs %{
 
     vec3 col = baseRgb;
 
-    if (enabled > 0.5) {
+    if (enabled > 0.5 && holoStyleA.x > 0.0001) {
       // Step 2: Holographic rainbow (+ Ultra/Secret beams) & Glitter
       float regionMask = isWinOnly > 0.5 ? windowSdfMask : 1.0;
       float mainHoloAlpha = holoStyleA.x * regionMask;
@@ -277,17 +289,19 @@ CCProgram card-holo-fs %{
       vec3 holoBlended = mix(dodged, overlaid, holoStyleA.w);
       col = mix(col, holoBlended, mainHoloAlpha);
 
-      // Step 3: Additive CSS `::after` glitter grain (disabled on Common non-Reverse)
+      // Step 3: Additive CSS `::after` glitter grain (disabled on Common non-Reverse or glitterEnabled=false)
       if (holoStyleC.w > 0.5 && glitterA > 0.01) {
         vec3 dodgedAfter = blendColorDodge3(col, glitterSparkle);
         vec3 overlaidAfter = blendOverlay3(col, glitterSparkle);
         vec3 afterBlended = mix(dodgedAfter, overlaidAfter, holoStyleA.w);
         col = mix(col, afterBlended, holoStyleA.x * glitterA);
       }
+    }
 
-      // Step 4: Overlay Glare
+    // Step 4: Overlay Glare (independent of holoEnabled via holoStyleA.y)
+    if (holoStyleA.y > 0.0001) {
       vec3 glareBlended = blendOverlay3(col, glareCol.rgb);
-      col = mix(col, glareBlended, holoStyleA.y * glareCol.a);
+      col = mix(col, glareBlended, clamp(holoStyleA.y * glareCol.a, 0.0, 1.0));
     }
 
     // Step 5: Matte Plaque (`v > 0.55`, covers holo/glare per `z-index: 3`, keeps text legible)
@@ -295,10 +309,10 @@ CCProgram card-holo-fs %{
       col = mix(col, plaqueSample.rgb, plaqueSample.a);
     }
 
-    // Step 6: Clearcoat glossy thin layer & bevel edges (`z-index: 4`)
-    if (enabled > 0.5) {
+    // Step 6: Clearcoat glossy thin layer & bevel edges (`z-index: 4`, independent via fxParams.y)
+    if (clearcoatScale > 0.0001) {
       col = mix(col, vec3(1.0), clearcoatWhiteA);
-      col = mix(col, vec3(0.0), botShade);
+      col = mix(col, vec3(0.0), scaledBotShade);
     }
 
     // Step 7: Foil variant stamp (`v < 0.25`, `z-index: 5`, sits above clearcoat)

@@ -52,8 +52,12 @@ export class StageFeedbackView {
     private destroyed = false;
 
     private readonly tmpFlareParams = new Vec4(0, 0, 0, 0);
+    private readonly tmpFlareColor = new Vec4(1, 1, 1, 0);
     private readonly tmpAuraColor = new Vec4(1, 0.77, 0.22, 0.58);
     private readonly tmpAuraParams = new Vec4(0, 0, 0, 0);
+
+    private ultraFlashRgb: [number, number, number] | null = null;
+    private secretFlashRgb: [number, number, number] | null = null;
 
     private readonly telemetry: StageFeedbackViewTelemetry = {
         enabled: true,
@@ -73,6 +77,7 @@ export class StageFeedbackView {
         this.flareMat = new Material();
         this.flareMat.initialize({ effectAsset: effect, technique: 0 });
         this.flareMat.setProperty('flareParams', this.tmpFlareParams);
+        this.flareMat.setProperty('flareColor', this.tmpFlareColor);
 
         this.auraMat = new Material();
         this.auraMat.initialize({ effectAsset: effect, technique: 1 });
@@ -104,6 +109,19 @@ export class StageFeedbackView {
         flareMr.setSharedMaterial(this.flareMat, 0);
         flareMr.shadowCastingMode = 0;
         flareMr.receiveShadow = 0;
+    }
+
+    public setFlashColors(ultraColor?: string | null, secretColor?: string | null): void {
+        const parseHex = (hex: string | null | undefined): [number, number, number] | null => {
+            if (!hex) return null;
+            const clean = hex.startsWith('#') ? hex.slice(1) : hex;
+            if (clean.length !== 6) return null;
+            const n = parseInt(clean, 16);
+            if (!Number.isFinite(n)) return null;
+            return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+        };
+        this.ultraFlashRgb = parseHex(ultraColor);
+        this.secretFlashRgb = parseHex(secretColor);
     }
 
     public setEnabled(enabled: boolean): void {
@@ -159,8 +177,16 @@ export class StageFeedbackView {
         if (flareVisible) {
             // Slight overscan (+48px) guarantees flare quad never shows edges during stage shake
             this.flareNode.setScale(Math.max(120, viewportWidthCss + 48), Math.max(120, viewportHeightCss + 48), 1);
-            this.tmpFlareParams.set(impact.flareKind === 'secret' ? 1 : 0, impact.flareOpacity, 0, 0);
+            const isSec = impact.flareKind === 'secret';
+            this.tmpFlareParams.set(isSec ? 1 : 0, impact.flareOpacity, 0, 0);
             this.flareMat.setProperty('flareParams', this.tmpFlareParams);
+            const customRgb = isSec ? this.secretFlashRgb : this.ultraFlashRgb;
+            if (customRgb) {
+                this.tmpFlareColor.set(customRgb[0], customRgb[1], customRgb[2], 1);
+            } else {
+                this.tmpFlareColor.set(1, 1, 1, 0);
+            }
+            this.flareMat.setProperty('flareColor', this.tmpFlareColor);
         }
 
         this.telemetry.enabled = this.enabled;

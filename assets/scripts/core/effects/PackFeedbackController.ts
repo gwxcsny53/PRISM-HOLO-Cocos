@@ -128,6 +128,13 @@ const DEFAULT_GOD_AURA_CSS = 'rgba(255, 198, 64, 0.65)';
 const PEEK_GOD_AURA_CSS = 'rgba(255, 198, 58, 0.78)';
 const DEFAULT_PEEK_AURA_CSS = 'rgba(255, 196, 56, 0.58)';
 
+export interface PackAuraConfig {
+    readonly enabled?: boolean;
+    readonly peekColors?: Partial<Record<CardRarity, string>>;
+    readonly godColor?: string | null;
+    readonly peekRarityLabels?: Partial<Record<CardRarity, string>>;
+}
+
 export class PackFeedbackController {
     private readonly rng: () => number;
 
@@ -140,6 +147,11 @@ export class PackFeedbackController {
     private godBreatheElapsedSec = 0;
     private prevGodMode = false;
 
+    private auraEnabled = true;
+    private customPeekColors: Partial<Record<CardRarity, string>> | null = null;
+    private customGodColor: string | null = null;
+    private customPeekRarityLabels: Partial<Record<CardRarity, string>> | null = null;
+
     private prevPointerClientX: number | null = null;
     private pointerShakeEnergy = 0;
 
@@ -149,6 +161,13 @@ export class PackFeedbackController {
 
     constructor(rng: () => number = Math.random) {
         this.rng = rng;
+    }
+
+    public setConfig(cfg?: PackAuraConfig): void {
+        this.auraEnabled = cfg?.enabled ?? true;
+        this.customPeekColors = cfg?.peekColors ? { ...cfg.peekColors } : null;
+        this.customGodColor = cfg?.godColor ?? null;
+        this.customPeekRarityLabels = cfg?.peekRarityLabels ? { ...cfg.peekRarityLabels } : null;
     }
 
     public getCooldownRemainingSec(): number {
@@ -222,11 +241,13 @@ export class PackFeedbackController {
         this.peekCount++;
 
         const interruptedEnter = stageState === 'enter';
-        const label = summary.isGodPack ? '欧皇全闪气息' : PEEK_RARITY_NAMES[summary.topRarity];
+        const customLabel = this.customPeekRarityLabels?.[summary.topRarity];
+        const label = summary.isGodPack ? '欧皇全闪气息' : (customLabel ?? PEEK_RARITY_NAMES[summary.topRarity]);
         const hintText = `验包感应：封口透出【${label}】· 拖动顶部撕开`;
+        const customPeekCol = this.customPeekColors?.[summary.topRarity];
         const auraCssColor = summary.isGodPack
-            ? PEEK_GOD_AURA_CSS
-            : RARITY_META[summary.topRarity].aura || 'rgba(130, 175, 255, 0.45)';
+            ? (this.customGodColor ?? PEEK_GOD_AURA_CSS)
+            : (customPeekCol ?? (RARITY_META[summary.topRarity].aura || 'rgba(130, 175, 255, 0.45)'));
 
         this.lastPeekLabel = label;
         this.lastHintText = hintText;
@@ -404,7 +425,7 @@ export class PackFeedbackController {
         out.active = peekActive;
         out.godMode = godMode;
 
-        if (!isSealed) {
+        if (!isSealed || !this.auraEnabled) {
             out.visible = false;
             out.opacity = 0;
             out.scale = 0.86;
@@ -427,11 +448,12 @@ export class PackFeedbackController {
                 opacity = 0.76 + (0.98 - 0.76) * k;
                 scale = 1.0 + (1.09 - 1.0) * k;
             }
+            const godCss = this.customGodColor ?? DEFAULT_GOD_AURA_CSS;
             out.visible = true;
             out.opacity = opacity;
             out.scale = scale;
-            out.colorCss = DEFAULT_GOD_AURA_CSS;
-            const c = parseCssColorRgba(DEFAULT_GOD_AURA_CSS);
+            out.colorCss = godCss;
+            const c = parseCssColorRgba(godCss);
             out.rgba[0] = c.r;
             out.rgba[1] = c.g;
             out.rgba[2] = c.b;

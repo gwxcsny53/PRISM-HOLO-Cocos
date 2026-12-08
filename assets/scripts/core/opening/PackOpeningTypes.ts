@@ -63,6 +63,7 @@ export type OpeningState =
     | 'disposed';
 
 export type OpeningErrorCode =
+    | 'INVALID_CONFIG'
     | 'INVALID_REQUEST'
     | 'NOT_INITIALIZED'
     | 'ALREADY_INITIALIZING'
@@ -80,6 +81,7 @@ export interface OpeningError {
     readonly code: OpeningErrorCode;
     readonly phase: OpeningErrorPhase;
     readonly message: string;
+    readonly field?: string;
     readonly sessionId?: string;
     readonly packId?: string;
     readonly details?: readonly string[];

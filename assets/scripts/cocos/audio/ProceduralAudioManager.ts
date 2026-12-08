@@ -661,6 +661,9 @@ export class ProceduralAudioManager implements ProceduralAudioInterface {
     private syncRipAfterResume(): void {
         if (!this.canPlay() || !this.ripGain || !this.ripBand || !this.ripSource) return;
         const t = this.now();
+        if (this.master) {
+            this.master.gain.setTargetAtTime(this.muted ? 0 : this.masterVolume, t, 0.015);
+        }
         if (this.currentRip <= 0) {
             this.ripGain.gain.setTargetAtTime(0, t, 0.02);
             return;
@@ -744,7 +747,11 @@ export class ProceduralAudioManager implements ProceduralAudioInterface {
     }
 
     private playFilteredNoise(opts: FilteredNoiseOptions): void {
-        if (!this.ctx || !this.master) return;
+        if (!this.canPlay() || !this.ctx || !this.master) return;
+        if (this.activeVoiceCount >= MAX_ACTIVE_VOICES) {
+            this.droppedVoiceCount++;
+            return;
+        }
         const buffer = opts.buffer ?? this.whiteNoise;
         if (!buffer) return;
 
@@ -803,7 +810,11 @@ export class ProceduralAudioManager implements ProceduralAudioInterface {
         points: readonly (readonly [number, number])[],
         opts: ToneContourOptions = {},
     ): void {
-        if (!this.ctx || !this.master || points.length === 0) return;
+        if (!this.canPlay() || !this.ctx || !this.master || points.length === 0) return;
+        if (this.activeVoiceCount >= MAX_ACTIVE_VOICES) {
+            this.droppedVoiceCount++;
+            return;
+        }
 
         const at = opts.at ?? this.now();
         const gain = opts.gain ?? 0.06;
@@ -863,7 +874,11 @@ export class ProceduralAudioManager implements ProceduralAudioInterface {
     }
 
     private playBell(freq: number, opts: BellOptions = {}): void {
-        if (!this.ctx || !this.master) return;
+        if (!this.canPlay() || !this.ctx || !this.master) return;
+        if (this.activeVoiceCount >= MAX_ACTIVE_VOICES) {
+            this.droppedVoiceCount++;
+            return;
+        }
 
         const at = opts.at ?? this.now();
         const gain = opts.gain ?? 0.09;

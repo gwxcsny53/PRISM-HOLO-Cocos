@@ -107,19 +107,28 @@ export interface OpeningRenderConfig {
     readonly validateHostCameraConflicts?: boolean; // 默认 true
 }
 
+export interface OpeningHostInputAdapter {
+    suspend(token: string): void;
+    resume(token: string): void;
+}
+
 export interface OpeningOptions {
     readonly catalog?: CardDefinitionProvider;       // 默认 DEFAULT_CARD_CATALOG_PROVIDER
     readonly assets?: OpeningAssetProvider;          // 默认 ResourcesOpeningAssetProvider
-    readonly audioEnabled?: boolean;                 // 默认 true
-    readonly initialMuted?: boolean;                 // 默认 false
-    readonly masterVolume?: number;                  // 默认 DEFAULT_MASTER_VOLUME
-    readonly reducedMotion?: boolean;                // 默认跟随系统媒体查询
-    readonly showDefaultHud?: boolean;               // 默认 true
-    readonly inputMode?: 'modal';                    // S4.1 固定全屏独占模态
+    readonly audioEnabled?: boolean;                 // 默认 true（覆盖 presentation.audio.enabled）
+    readonly initialMuted?: boolean;                 // 默认 false（覆盖 presentation.audio.initialMuted）
+    readonly masterVolume?: number;                  // 默认 DEFAULT_MASTER_VOLUME（覆盖 presentation.audio.masterVolume）
+    readonly reducedMotion?: boolean;                // 默认跟随系统媒体查询（覆盖 presentation.motion.reducedMotion）
+    readonly showDefaultHud?: boolean;               // 默认 true（覆盖 presentation.hud.showDefaultHud）
+    readonly inputMode?: 'modal';                    // 固定全屏独占模态
     readonly renderConfig?: OpeningRenderConfig;
     readonly brandCopyMode?: 'host' | 'demo';        // 默认 'host'（中性品牌文案）
     readonly audioStorage?: AudioMuteStorageAdapter | null; // 默认 null（零 localStorage）
     readonly missingTexturePolicy?: 'error' | 'placeholder'; // 生产默认 'error'
+    readonly presentation?: OpeningPresentationConfig;       // S4.2 新增：完整视觉/光学/粒子/HUD/交互定制（详见 COMPONENT_CUSTOMIZATION.md）
+    readonly audioSink?: ProceduralAudioInterface;           // S4.2 新增：宿主外部音频实例（宿主保留所有权，dispose 时不销毁）
+    readonly audioSinkFactory?: () => ProceduralAudioInterface; // S4.2 新增：由组件按生命周期创建与销毁外部音频适配器
+    readonly hostInput?: OpeningHostInputAdapter;            // S4.2 新增：宿主输入暂停/恢复生命周期协调钩子
 }
 ```
 
@@ -132,12 +141,14 @@ export interface OpeningOptions {
 - `shake(): boolean` — 触发卡包摇晃窥视交互。
 - `setPaused(paused: boolean): void` / `isPaused(): boolean` — 仅暂停/恢复组件自身开包与音效推流，不影响宿主场景逻辑。
 - `setMuted(muted: boolean): void` / `isMuted(): boolean` / `setMasterVolume(v: number): void` / `getMasterVolume(): number`
-- `setReducedMotion(enabled: boolean): void` / `setShowDefaultHud(visible: boolean): void`
+- `setReducedMotion(enabled: boolean): void` / `setTimeScale(scale: number): void` / `setShowDefaultHud(visible: boolean): void`
 - `cancel(reason?: string): void` — 主动中断当前准备或游玩会话并触发 `cancelled` + 退回 `ready`。
 - `close(): void` — 在 `playing` 或 `completed` 状态下退出模态层，归还 `GameCanvas` 输入租约、清空动态几何与音频声部，触发 `closed` 并退回 `ready`。
 - `dispose(): void` — 幂等销毁：若处于活跃会话先优雅取消，再释放相机、网格、材质、`CardPrintBuilder` 缓存作用域、AudioContext 及 `ResourcesOpeningAssetProvider` 的引用计数资产（仅 `decRef` 组件借用的资源，**不销毁宿主注入资产**）。
 - `getState(): OpeningState` — 返回当前状态机状态。
-- `getDiagnosticSnapshot(): OpeningDiagnosticSnapshot` — 返回实时组件状态、卡牌快照、投屏坐标、纹理缓存统计与音频遥测。
+- `getDiagnosticSnapshot(): OpeningDiagnosticSnapshot` — 返回实时组件状态、`presentation` 运行时配置摘要（含 `packMode`/`mascotMode`/`tearMode`/`autoReveal`/`audioRouterErrors`/`hudButtons` 等）、卡牌快照、投屏坐标、纹理缓存统计与音频遥测。
+- `OpeningErrorCode` 包含 `'INVALID_CONFIG' | 'INVALID_REQUEST' | 'ASSET_LOAD_FAILED' | 'CANVAS_OCCUPIED' | 'LAYER_CONFLICT' | 'ALREADY_INITIALIZING' | 'ALREADY_DISPOSED' | 'NOT_INITIALIZED' | 'BUSY' | 'DISPOSED' | 'INTERNAL_ERROR'`（其中配置校验失败附带 `field?: string`）。
+- 完整配置定制契约与 UV/Shader/宿主输入细节见：[COMPONENT_CUSTOMIZATION.md](file:///f:/proj/PRISM-HOLO-Cocos/docs/COMPONENT_CUSTOMIZATION.md)。
 - `getHostHudContainer(): Node | null` / `getUiLayer(): number` / `registerHostHudTarget(node, ui)` / `clearHostHudTargets(): void` — 当 `showDefaultHud: false` 时供宿主挂载自定义 HUD 按钮并防止点击穿透。
 
 ### 2.3 资源与音频适配器
@@ -166,6 +177,7 @@ export interface OpeningOptions {
 | 目录/文件 | `.meta` UUID |
 | --- | --- |
 | `assets/scripts/core/opening/PackOpeningTypes.ts` | `51c83f18-a019-4fcd-89f6-67ad3f349205` |
+| `assets/scripts/core/opening/OpeningPresentationConfig.ts` | `b91f3b39-986c-4505-b994-cc4eb6f16800` |
 | `assets/scripts/core/opening/PackOpeningRequest.ts` | `1a3e27a5-970c-4add-a68f-d691bd950586` |
 | `assets/scripts/core/opening/PackOpeningSession.ts` | `758bbd26-bc74-49f4-808c-5654248aad28` |
 | `assets/scripts/core/opening/OpeningInputLease.ts` | `6d7b32a1-f14a-443c-b204-4affd12ee519` |

@@ -48,7 +48,7 @@ CCProgram card-back-fs %{
 
   uniform CardBackUniforms {
     vec4 auraBorderParams; // rgb: borderAuraColor, a: borderActive (0..1)
-    vec4 crestParams;      // x: crestScale (1.0..1.14), y: crestGlow (0..1), z: cardAspect (5/7), w: reserved
+    vec4 crestParams;      // x: crestScale (1.0..1.14), y: crestGlow (0..1), z: cardAspect (5/7), w: hideCrest (0=show, 1=hide)
   };
 
   float roundedRectSdf(vec2 p, vec2 halfExt, float r) {
@@ -70,31 +70,33 @@ CCProgram card-back-fs %{
     }
 
     // Back crest independent hover scaling & outer glow (`styles.css:1129-1155, 1199-1204`)
-    float crestScale = max(0.5, crestParams.x);
-    float crestGlow = clamp(crestParams.y, 0.0, 1.0);
-    float invAspect = 1.0 / max(0.2, crestParams.z);
-    vec2 crestCenter = vec2(0.5, 0.472);
-    float crestBoxW = 0.24;
-    float crestBoxH = crestBoxW * crestParams.z; // circular in physical card aspect
+    if (crestParams.w < 0.5) {
+      float crestScale = max(0.5, crestParams.x);
+      float crestGlow = clamp(crestParams.y, 0.0, 1.0);
+      float invAspect = 1.0 / max(0.2, crestParams.z);
+      vec2 crestCenter = vec2(0.5, 0.472);
+      float crestBoxW = 0.24;
+      float crestBoxH = crestBoxW * crestParams.z; // circular in physical card aspect
 
-    // Soft radial aura around crest
-    vec2 dPhys = vec2(v_uv.x - crestCenter.x, (v_uv.y - crestCenter.y) * invAspect);
-    float crestRad = length(dPhys);
-    float crestRadiusPhys = 0.12 * crestScale;
-    float auraDist = max(0.0, crestRad - crestRadiusPhys);
-    float haloBase = exp(-auraDist * 14.0) * (0.22 + 0.56 * crestGlow);
-    vec3 auraCol = mix(vec3(0.894, 0.827, 0.659), auraBorderParams.rgb, borderMix);
-    col += auraCol * haloBase * 0.55;
+      // Soft radial aura around crest
+      vec2 dPhys = vec2(v_uv.x - crestCenter.x, (v_uv.y - crestCenter.y) * invAspect);
+      float crestRad = length(dPhys);
+      float crestRadiusPhys = 0.12 * crestScale;
+      float auraDist = max(0.0, crestRad - crestRadiusPhys);
+      float haloBase = exp(-auraDist * 14.0) * (0.22 + 0.56 * crestGlow);
+      vec3 auraCol = mix(vec3(0.894, 0.827, 0.659), auraBorderParams.rgb, borderMix);
+      col += auraCol * haloBase * 0.55;
 
-    // Sample crest texture scaled independently around `(0.5, 0.472)`
-    vec2 cUv = vec2(
-      (v_uv.x - crestCenter.x) / (crestBoxW * crestScale) + 0.5,
-      (v_uv.y - crestCenter.y) / (crestBoxH * crestScale) + 0.5
-    );
-    if (cUv.x >= 0.0 && cUv.x <= 1.0 && cUv.y >= 0.0 && cUv.y <= 1.0) {
-      vec4 crest = texture(crestTex, cUv);
-      vec3 innerBoost = crest.rgb + vec3(0.28) * crestGlow * crest.a;
-      col = mix(col, min(vec3(1.0), innerBoost), crest.a);
+      // Sample crest texture scaled independently around `(0.5, 0.472)`
+      vec2 cUv = vec2(
+        (v_uv.x - crestCenter.x) / (crestBoxW * crestScale) + 0.5,
+        (v_uv.y - crestCenter.y) / (crestBoxH * crestScale) + 0.5
+      );
+      if (cUv.x >= 0.0 && cUv.x <= 1.0 && cUv.y >= 0.0 && cUv.y <= 1.0) {
+        vec4 crest = texture(crestTex, cUv);
+        vec3 innerBoost = crest.rgb + vec3(0.28) * crestGlow * crest.a;
+        col = mix(col, min(vec3(1.0), innerBoost), crest.a);
+      }
     }
 
     return CCFragOutput(vec4(col, 1.0));

@@ -114,6 +114,8 @@ export class CardSpreadController {
     private activeDeck: PackOpeningData;
     private snapshot: PackOpenSnapshot | null = null;
     private events: SpreadLifecycleEvents = {};
+    private autoRevealMode: 'common-none' | 'none' | 'all' = 'common-none';
+    private allowZoom = true;
     private readonly rng: () => number;
     private batchQueue: PendingBatchReveal[] = [];
     private allRevealedFired = false;
@@ -216,6 +218,31 @@ export class CardSpreadController {
         }
     }
 
+    public setAutoRevealMode(mode: 'common-none' | 'none' | 'all'): void {
+        this.autoRevealMode = mode;
+        for (const item of this.items) {
+            item.motion.setAutoRevealMode(mode);
+        }
+    }
+
+    public getAutoRevealMode(): 'common-none' | 'none' | 'all' {
+        return this.autoRevealMode;
+    }
+
+    public setAllowZoom(allowed: boolean): void {
+        this.allowZoom = Boolean(allowed);
+        if (!this.allowZoom && this.zoomedInstanceId) {
+            this.exitZoom();
+        }
+        for (const item of this.items) {
+            item.motion.setAllowZoom(this.allowZoom);
+        }
+    }
+
+    public isZoomAllowed(): boolean {
+        return this.allowZoom;
+    }
+
     public setPaused(paused: boolean): void {
         this.paused = paused;
         for (const item of this.items) {
@@ -303,6 +330,8 @@ export class CardSpreadController {
             );
             item.fan = fan;
 
+            item.motion.setAutoRevealMode(this.autoRevealMode);
+            item.motion.setAllowZoom(this.allowZoom);
             item.motion.resetForCard(entry.cardDefinition, {
                 variant: entry.foilVariant,
                 reducedMotion: snap.reducedMotion,
@@ -421,6 +450,10 @@ export class CardSpreadController {
         if (this.zoomedInstanceId && this.zoomedInstanceId !== instanceId) {
             this.exitZoom();
             return 'unzoomed';
+        }
+
+        if (item.motion.revealed && !this.allowZoom && !item.motion.zoomed) {
+            return 'ignored';
         }
 
         const outcome = item.motion.handleActivate();

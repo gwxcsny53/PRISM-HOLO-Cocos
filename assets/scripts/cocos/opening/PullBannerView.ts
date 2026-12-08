@@ -30,6 +30,9 @@ export class PullBannerView {
     private visible = false;
     private destroyed = false;
 
+    private bgFillColor = new Color(11, 16, 14, 240);
+    private borderStrokeColor = new Color(236, 198, 108, 165);
+
     constructor(uiParent: Node, uiLayer: number = Layers.Enum.UI_2D) {
         this.node = new Node('PullBannerPill');
         this.node.layer = uiLayer;
@@ -71,6 +74,52 @@ export class PullBannerView {
 
         this.redrawPill(this.lastPillWidth);
         this.node.active = false;
+    }
+
+    public setStyle(style?: {
+        backgroundColor?: string;
+        textColor?: string;
+        kickerColor?: string;
+    }): void {
+        if (!style) return;
+        const parse = (c: string | undefined, fallback: Color): Color => {
+            if (!c) return fallback;
+            const s = c.trim();
+            if (s.startsWith('#')) {
+                const hex = s.slice(1);
+                if (hex.length === 6) {
+                    return new Color(
+                        parseInt(hex.slice(0, 2), 16),
+                        parseInt(hex.slice(2, 4), 16),
+                        parseInt(hex.slice(4, 6), 16),
+                        255,
+                    );
+                }
+            }
+            const m = /^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*([0-9.]+))?\s*\)$/i.exec(s);
+            if (m) {
+                return new Color(
+                    Math.round(Number(m[1])),
+                    Math.round(Number(m[2])),
+                    Math.round(Number(m[3])),
+                    m[4] !== undefined ? Math.round(Number(m[4]) * 255) : 255,
+                );
+            }
+            return fallback;
+        };
+        if (style.backgroundColor) {
+            this.bgFillColor = parse(style.backgroundColor, this.bgFillColor);
+            this.redrawPill(this.lastPillWidth);
+        }
+        if (style.kickerColor) {
+            const kc = parse(style.kickerColor, this.kickerLabel.color);
+            this.kickerLabel.color = kc;
+            this.borderStrokeColor = new Color(kc.r, kc.g, kc.b, 175);
+            this.redrawPill(this.lastPillWidth);
+        }
+        if (style.textColor) {
+            this.titleLabel.color = parse(style.textColor, this.titleLabel.color);
+        }
     }
 
     public applyFrame(frame: PullBannerFrame, viewportW: number, viewportH: number, uiHeight = viewportH): void {
@@ -156,13 +205,13 @@ export class PullBannerView {
         this.bg.fill();
 
         // Dark architectural glass pill fill
-        this.bg.fillColor = new Color(11, 16, 14, 240);
+        this.bg.fillColor = this.bgFillColor;
         this.bg.roundRect(-hw, -hh, width, h, r);
         this.bg.fill();
 
         // Golden rim (`rgba(236, 198, 108, 0.58)`)
         this.bg.lineWidth = 1.4;
-        this.bg.strokeColor = new Color(236, 198, 108, 165);
+        this.bg.strokeColor = this.borderStrokeColor;
         this.bg.roundRect(-hw, -hh, width, h, r);
         this.bg.stroke();
     }

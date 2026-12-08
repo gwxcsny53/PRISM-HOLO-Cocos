@@ -87,6 +87,7 @@ export interface SpreadLifecycleEvents {
     onSpreadReady?: (openingGeneration: number) => void;
     onCardRevealed?: (ctx: CardEventContext) => void;
     onRevealAnimationSettled?: (ctx: CardEventContext) => void;
+    onCardHoverChanged?: (ctx: CardEventContext, hovered: boolean, revealed: boolean) => void;
     onAllCardsRevealed?: (openingGeneration: number) => void;
     onPackReset?: (openingGeneration: number) => void;
 }
@@ -825,6 +826,9 @@ export class CardSpreadController {
             },
             onRevealAnimationSettled: () => {
                 this.events.onRevealAnimationSettled?.(this.ctxFor(item));
+            },
+            onHoverChange: (hovered, revealed) => {
+                this.events.onCardHoverChanged?.(this.ctxFor(item), hovered, revealed);
             },
         });
     }

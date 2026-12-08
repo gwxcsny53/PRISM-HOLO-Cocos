@@ -48,6 +48,13 @@ import { TEAR_BASE_Y, type TearContour97, type TearDirection, generateTearLine, 
 import { isLocalPackPointHit } from '../../core/pack/TearInteractionController';
 import { TearInteractionController } from '../../core/pack/TearInteractionController';
 import { ORIG_PACK_HEIGHT_PX, TearSequenceController } from '../../core/pack/TearSequenceController';
+import { ORBIT_DURATION_SEC } from '../../core/card/CardOrbitMotion';
+import {
+    AudioEventRouter,
+    type AudioTelemetry,
+    type SfxEventName,
+} from '../../core/audio/AudioEventTypes';
+import { ProceduralAudioManager } from '../audio/ProceduralAudioManager';
 import { CardPrintBuilder } from '../card/CardPrintBuilder';
 import { PackView } from '../pack/PackView';
 import { OpeningParticleController } from '../../core/effects/OpeningParticleController';
@@ -236,6 +243,7 @@ interface OpeningDebugHook {
             auraVisible: boolean;
             flareVisible: boolean;
         };
+        audio: AudioTelemetry;
         eventLog: OpeningEventLogItem[];
     };
     selectDeck: (id: TestDeckId) => void;
@@ -259,6 +267,12 @@ interface OpeningDebugHook {
     showDebugGodBanner: () => void;
     emitTestBurst: () => void;
     previewRevealParticles: (rarity: CardRarity, foilVariant?: CardFoilVariant) => boolean;
+    unlockAudio: () => void;
+    setMuted: (muted: boolean) => void;
+    toggleMute: () => boolean;
+    setMasterVolume: (volume: number) => void;
+    setRipIntensity: (intensity: number) => void;
+    playDebugSfx: (event: SfxEventName, arg1?: unknown, arg2?: unknown) => void;
     finishTear: () => boolean;
     skipToSpread: () => void;
     flipAll: () => number;
@@ -318,6 +332,8 @@ export class PackOpeningController extends Component {
     private readonly stageImpact = new StageImpactController();
     private readonly pullBanner = new PullBannerController();
     private readonly packFeedback = new PackFeedbackController();
+    private readonly audio = new ProceduralAudioManager();
+    private readonly audioRouter = new AudioEventRouter(this.audio);
 
     private ribbonEnabled = true;
     private ribbonPointerMode: 'auto' | 'fine' | 'coarse' = 'auto';
@@ -456,9 +472,13 @@ export class PackOpeningController extends Component {
     private luckBtnNode: Node | null = null;
     private luckBtnBg: Graphics | null = null;
     private luckBtnLabel: Label | null = null;
+    private muteToggleBg: Graphics | null = null;
+    private muteToggleLabel: Label | null = null;
     private debugToggleLabel: Label | null = null;
     private debugDockNode: Node | null = null;
     private debugInfoLabel: Label | null = null;
+    private debugAudioMuteLabel: Label | null = null;
+    private debugAudioVolLabel: Label | null = null;
     private pauseBtnLabel: Label | null = null;
     private slowMoBtnLabel: Label | null = null;
     private reducedBtnLabel: Label | null = null;
@@ -496,6 +516,7 @@ export class PackOpeningController extends Component {
         this.stageImpact.setReducedMotion(this.reducedMotion);
         this.pullBanner.setReducedMotion(this.reducedMotion);
         this.particles.setReducedMotion(this.reducedMotion);
+        this.audioRouter.setReducedMotion(this.reducedMotion);
 
         this.tearSequence.setOnTearComplete(() => {
             this.pendingOpenBurst = true;
@@ -504,6 +525,7 @@ export class PackOpeningController extends Component {
         this.spread.setEvents({
             onPackOpened: (snap) => {
                 this.pushEvent('onPackOpened', snap.openingGeneration);
+                this.audioRouter.onPackOpened(snap.openingGeneration, snap.deck.isGodPack);
                 this.packFeedback.consumeLuckOnBurst();
                 this.particles.bindGeneration(snap.openingGeneration);
                 const m = this.computeMetrics(this.tmpViewport, this.tmpProj);
@@ -530,14 +552,24 @@ export class PackOpeningController extends Component {
                 }
             },
             onCardEjected: (ctx) => this.pushCardEvent('onCardEjected', ctx),
-            onOrbitStarted: (gen) => this.pushEvent('onOrbitStarted', gen),
-            onCardLanded: (ctx) => this.pushCardEvent('onCardLanded', ctx),
+            onOrbitStarted: (gen) => {
+                this.pushEvent('onOrbitStarted', gen);
+                this.audioRouter.onOrbitStarted(gen, ORBIT_DURATION_SEC);
+            },
+            onCardLanded: (ctx) => {
+                this.pushCardEvent('onCardLanded', ctx);
+                this.audioRouter.onCardLanded(ctx.slot);
+            },
             onSpreadReady: (gen) => {
                 this.pushEvent('onSpreadReady', gen);
                 this.refreshUi();
             },
+            onCardHoverChanged: (ctx, hovered, revealed) => {
+                this.audioRouter.onCardHoverChanged(ctx.slot, ctx.cardDefinition.rarity, hovered, revealed);
+            },
             onCardRevealed: (ctx) => {
                 this.pushCardEvent('onCardRevealed', ctx);
+                this.audioRouter.onCardRevealed(ctx.cardDefinition.rarity, ctx.slot);
                 const m = this.computeMetrics(this.tmpViewport, this.tmpProj);
                 const { sx, sy, baseRadius } = this.projectCardRevealToCanvasCss(ctx.instanceId, m);
                 this.particles.emitCardReveal(
@@ -621,6 +653,7 @@ export class PackOpeningController extends Component {
         this.pullBannerView?.destroy();
         this.pullBannerView = null;
         this.particles.resetAll();
+        this.audio.destroy();
 
         this.shadowMesh?.destroy();
         this.shadowMat?.destroy();
@@ -638,6 +671,7 @@ export class PackOpeningController extends Component {
     }
 
     onDisable(): void {
+        this.audioRouter.onStopRip();
         this.tearInteraction.reset();
         this.spreadInteraction.reset(this.spread);
         this.activePackPointerId = null;
@@ -719,6 +753,11 @@ export class PackOpeningController extends Component {
         if (seqState.packFalling) {
             this.packMotion.setBurstFallRotation(seqState.direction);
         }
+
+        // Update continuous aluminum-foil rip audio using raw frame `dt` (`PRISM-S2.4.4`)
+        const tearFeedback = this.tearInteraction.getFeedback();
+        const isActivelyTearing = this.tearInteraction.isDragging() || tearFeedback.autoCompleting;
+        this.audioRouter.onTearProgressFrame(stageBeforeTear, firstTearDelta, dt, this.paused, isActivelyTearing);
 
         const ribbonBurstTick = Boolean(seqState.justBurst || this.pendingOpenBurst);
 
@@ -1027,6 +1066,7 @@ export class PackOpeningController extends Component {
                 true,
             );
             this.packMotion.triggerIntro(this.reducedMotion);
+            this.audioRouter.onPackArrive();
             this.tearDirty = true;
             this.syncTearImmediate();
             this.rescaleUiForViewport();
@@ -1381,6 +1421,7 @@ export class PackOpeningController extends Component {
         window.addEventListener('resize', this.onWindowResize);
         window.addEventListener('keydown', this.onWindowKeyDown, true);
         document.documentElement?.addEventListener('pointerleave', this.onDocumentLeave);
+        document.addEventListener('visibilitychange', this.onVisibilityChange);
     }
 
     private unbindWebInputs(): void {
@@ -1397,6 +1438,7 @@ export class PackOpeningController extends Component {
             window.removeEventListener('resize', this.onWindowResize);
             window.removeEventListener('keydown', this.onWindowKeyDown, true);
             document.documentElement?.removeEventListener('pointerleave', this.onDocumentLeave);
+            document.removeEventListener('visibilitychange', this.onVisibilityChange);
             this.webEventsBound = false;
         }
     }
@@ -1413,6 +1455,7 @@ export class PackOpeningController extends Component {
 
     private readonly onCanvasPointerDown = (e: PointerEvent): void => {
         if (this.isDestroyed || !this.packView || !this.spreadView) return;
+        this.audio.unlock();
         const overUi = this.isClientPointOverUi(e.clientX, e.clientY);
         if (overUi) {
             this.uiFocused = true;
@@ -1442,6 +1485,7 @@ export class PackOpeningController extends Component {
                 hit,
             );
             if (accepted) {
+                this.audioRouter.onPackGrabbed();
                 this.tearSequence.cancelAutoDemo();
                 if (this.activePackPointerId === null) {
                     this.activePackPointerId = e.pointerId;
@@ -1494,6 +1538,7 @@ export class PackOpeningController extends Component {
             }
             if (this.tearInteraction.isDragging() || this.tearInteraction.hasTrackedPointer(e.pointerId)) {
                 const m = this.computeMetrics(this.tmpViewport, this.tmpProj);
+                const wasWincing = this.tearInteraction.getFeedback().wincing;
                 const updated = this.tearInteraction.onPointerMove(
                     {
                         pointerId: e.pointerId,
@@ -1507,6 +1552,9 @@ export class PackOpeningController extends Component {
                     m.packWidthCss,
                     m.packHeightCss,
                 );
+                if (!wasWincing && this.tearInteraction.getFeedback().wincing) {
+                    this.audioRouter.onTearWinceStart();
+                }
                 if (updated) {
                     this.tearDirty = true;
                     this.refreshUi();
@@ -1554,6 +1602,9 @@ export class PackOpeningController extends Component {
                 this.activePackPointerId = null;
             }
             const hitEnd = !overUi && this.hitTestPackStrict3D(e.clientX, e.clientY);
+            const hadMovedDrag = this.tearInteraction.hasMovedDrag();
+            const wasWincing = this.tearInteraction.getFeedback().wincing;
+            const pToBefore = this.tearSequence.p.to;
             const ended = this.tearInteraction.endDrag(e.pointerId, 'up', this.packMotion, hitEnd);
             try {
                 if (game.canvas?.hasPointerCapture?.(e.pointerId)) {
@@ -1561,6 +1612,14 @@ export class PackOpeningController extends Component {
                 }
             } catch {
                 // ignore synthetic pointer release errors
+            }
+            if (!wasWincing && this.tearInteraction.getFeedback().wincing) {
+                this.audioRouter.onTearWinceStart();
+            }
+            if (ended && hadMovedDrag && pToBefore <= 0.54) {
+                this.audioRouter.onTearRelease(wasWincing, true);
+            } else if (ended && !this.tearInteraction.getFeedback().autoCompleting) {
+                this.audioRouter.onStopRip();
             }
             if (ended) {
                 this.tearDirty = true;
@@ -1574,7 +1633,7 @@ export class PackOpeningController extends Component {
 
         this.computeMetrics(this.tmpViewport, this.tmpProj);
         const strictHitId = !overUi ? this.hitTestCardsStrict3D(e.clientX, e.clientY) : null;
-        this.spreadInteraction.onPointerUp(
+        const upRes = this.spreadInteraction.onPointerUp(
             {
                 pointerId: e.pointerId,
                 pointerType: e.pointerType || 'mouse',
@@ -1587,6 +1646,9 @@ export class PackOpeningController extends Component {
             this.spread,
             this.tmpProj,
         );
+        if (upRes.outcome === 'zoomed' || upRes.outcome === 'unzoomed' || upRes.outcome === 'zoom-outside-exit') {
+            this.audioRouter.onUiClick();
+        }
         this.refreshUi();
     };
 
@@ -1594,7 +1656,16 @@ export class PackOpeningController extends Component {
         if (this.activePackPointerId === e.pointerId) {
             this.activePackPointerId = null;
         }
-        if (this.tearInteraction.endDrag(e.pointerId, 'cancel', this.packMotion, false)) {
+        const hadMovedDrag = this.tearInteraction.hasMovedDrag();
+        const wasWincing = this.tearInteraction.getFeedback().wincing;
+        const pToBefore = this.tearSequence.p.to;
+        const ended = this.tearInteraction.endDrag(e.pointerId, 'cancel', this.packMotion, false);
+        if (ended && hadMovedDrag && pToBefore <= 0.54) {
+            this.audioRouter.onTearRelease(wasWincing, true);
+        } else {
+            this.audioRouter.onStopRip();
+        }
+        if (ended) {
             this.tearDirty = true;
         }
         this.spreadInteraction.onPointerCancelOrLostCapture(e.pointerId, this.spread);
@@ -1605,7 +1676,16 @@ export class PackOpeningController extends Component {
         if (this.activePackPointerId === e.pointerId) {
             this.activePackPointerId = null;
         }
-        if (this.tearInteraction.endDrag(e.pointerId, 'lostcapture', this.packMotion, false)) {
+        const hadMovedDrag = this.tearInteraction.hasMovedDrag();
+        const wasWincing = this.tearInteraction.getFeedback().wincing;
+        const pToBefore = this.tearSequence.p.to;
+        const ended = this.tearInteraction.endDrag(e.pointerId, 'lostcapture', this.packMotion, false);
+        if (ended && hadMovedDrag && pToBefore <= 0.54) {
+            this.audioRouter.onTearRelease(wasWincing, true);
+        } else {
+            this.audioRouter.onStopRip();
+        }
+        if (ended) {
             this.tearDirty = true;
         }
         this.spreadInteraction.onPointerCancelOrLostCapture(e.pointerId, this.spread);
@@ -1614,12 +1694,27 @@ export class PackOpeningController extends Component {
 
     private readonly onWindowBlur = (): void => {
         this.activePackPointerId = null;
-        if (this.tearInteraction.endDrag(undefined, 'blur', this.packMotion, false)) {
+        const hadMovedDrag = this.tearInteraction.hasMovedDrag();
+        const wasWincing = this.tearInteraction.getFeedback().wincing;
+        const pToBefore = this.tearSequence.p.to;
+        const ended = this.tearInteraction.endDrag(undefined, 'blur', this.packMotion, false);
+        if (ended && hadMovedDrag && pToBefore <= 0.54) {
+            this.audioRouter.onTearRelease(wasWincing, true);
+        } else {
+            this.audioRouter.onStopRip();
+        }
+        if (ended) {
             this.tearDirty = true;
         }
         this.spreadInteraction.onWindowBlur(this.spread);
         this.packFeedback.clearPointerTracking();
         this.pointer.inside = false;
+    };
+
+    private readonly onVisibilityChange = (): void => {
+        if (document.hidden) {
+            this.audioRouter.onStopRip();
+        }
     };
 
     private readonly onDocumentLeave = (e: PointerEvent): void => {
@@ -1632,6 +1727,7 @@ export class PackOpeningController extends Component {
 
     private readonly onWindowKeyDown = (e: KeyboardEvent): void => {
         if (this.isDestroyed) return;
+        this.audio.unlock();
         const target = e.target as HTMLElement | null;
         const active = document.activeElement as HTMLElement | null;
         const isFormField =
@@ -1657,6 +1753,9 @@ export class PackOpeningController extends Component {
             if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === ' ' || e.key === 'Escape') {
                 e.preventDefault();
             }
+            if (res.action === 'zoomed' || res.action === 'unzoomed' || res.action === 'escape-zoom') {
+                this.audioRouter.onUiClick();
+            }
             this.refreshUi();
         }
     };
@@ -1668,11 +1767,15 @@ export class PackOpeningController extends Component {
         if (this.spread.stageState === 'open' || this.spread.stageState === 'spread') return false;
 
         this.activePackPointerId = null;
+        const wasWincing = this.tearInteraction.getFeedback().wincing;
         this.tearInteraction.endDrag(undefined, 'reset', this.packMotion);
         this.packMotion.setStageOpen();
         const canvasH = game.canvas?.getBoundingClientRect().height || 720;
         const fired = this.tearSequence.triggerFinish(this.reducedMotion, canvasH);
         if (fired) {
+            if (!wasWincing) {
+                this.audioRouter.onTearWinceStart();
+            }
             this.pendingJustBurst = !this.reducedMotion;
             if (this.reducedMotion) {
                 this.packView.setPackVisible(false);
@@ -1727,6 +1830,7 @@ export class PackOpeningController extends Component {
             );
         }
 
+        this.audioRouter.onShakePeek(res.maxRank);
         this.pushEvent(`packPeek:${res.topRarity}`, this.spread.openingGeneration);
         this.refreshUi();
     }
@@ -1791,6 +1895,7 @@ export class PackOpeningController extends Component {
         this.stageImpact.reset();
         this.pullBanner.hide();
         this.packFeedback.resetForNewPack(false);
+        this.audioRouter.onResetForNewPack();
         this.lastAppliedShakeXCss = 0;
         this.lastAppliedShakeYCss = 0;
         if (this.mainCamera) {
@@ -1814,6 +1919,7 @@ export class PackOpeningController extends Component {
         this.applyPackThemeForDeck(deck.isGodPack, deck.themeId);
 
         this.packMotion.triggerIntro(this.reducedMotion);
+        this.audioRouter.onPackArrive();
 
         const m = this.computeMetrics(this.tmpViewport, this.tmpProj);
         this.spreadView.applyDeck(deck);
@@ -2035,17 +2141,24 @@ export class PackOpeningController extends Component {
         this.titleLabel = this.makeText(topPanel, 'Title', 'PRISM · 启封台', 0, 10, 19, 'left');
         this.stageSubLabel = this.makeText(topPanel, 'Subtitle', 'MIXED · READY', 0, -14, 13, 'left');
 
-        // Top-right Debug Toggle (`Debug: OFF` by default)
+        // Top-right Mute & Debug Toggle (`Debug: OFF` by default)
         const topActions = new Node('TopActions');
         topActions.layer = Layers.Enum.UI_2D;
         topActions.parent = controls;
-        topActions.addComponent(UITransform).setContentSize(116, 40);
+        topActions.addComponent(UITransform).setContentSize(204, 40);
         const actW = topActions.addComponent(Widget);
         actW.isAlignTop = true;
         actW.isAlignRight = true;
         actW.top = 14;
         actW.right = 18;
-        const dbgBtn = this.makeButton(topActions, 'DebugToggleBtn', 0, 0, 108, 32, 'Debug: OFF', () => {
+        const muteBtn = this.makeButton(topActions, 'MuteToggleBtn', -56, 0, 84, 32, '声音: 开', () => {
+            this.audio.toggleMute();
+            this.refreshUi();
+        });
+        this.muteToggleBg = muteBtn.bg;
+        this.muteToggleLabel = muteBtn.label;
+        const dbgBtn = this.makeButton(topActions, 'DebugToggleBtn', 46, 0, 106, 32, 'Debug: OFF', () => {
+            this.audioRouter.onUiClick();
             this.debugPanelVisible = !this.debugPanelVisible;
             this.refreshUi();
         });
@@ -2081,6 +2194,7 @@ export class PackOpeningController extends Component {
         this.shakePeekBtnNode = shakePeekBtn.node;
 
         const flipAllBtn = this.makeButton(actionDock, 'FlipAllBtn', -154, 0, 140, 36, '一键翻开 (5)', () => {
+            this.audioRouter.onUiClick();
             this.spread.triggerFlipAll();
             this.refreshUi();
         });
@@ -2089,11 +2203,13 @@ export class PackOpeningController extends Component {
         this.paintButtonBg(flipAllBtn.bg, 140, 36, true);
 
         const playAgainBtn = this.makeButton(actionDock, 'PlayAgainBtn', 0, 0, 128, 36, '再开一包', () => {
+            this.audioRouter.onUiClick();
             this.resetForPlayAgain();
         });
         this.playAgainBtnNode = playAgainBtn.node;
 
         const luckBtn = this.makeButton(actionDock, 'LuckSwitchBtn', 84, 0, 144, 36, '欧皇待命', () => {
+            this.audioRouter.onUiClick();
             this.handleToggleLuckArmed();
         });
         this.luckBtnNode = luckBtn.node;
@@ -2121,14 +2237,14 @@ export class PackOpeningController extends Component {
         this.debugDockNode = debugDock;
         debugDock.layer = Layers.Enum.UI_2D;
         debugDock.parent = controls;
-        debugDock.addComponent(UITransform).setContentSize(720, 264);
+        debugDock.addComponent(UITransform).setContentSize(720, 300);
         const dbgW = debugDock.addComponent(Widget);
         dbgW.isAlignBottom = true;
         dbgW.isAlignHorizontalCenter = true;
         dbgW.bottom = 86;
 
         // Row 1: 3 Fixed Test Decks
-        const r1Y = 102;
+        const r1Y = 120;
         const deckConfigs: Array<{ id: TestDeckId; label: string; x: number }> = [
             { id: 'mixed', label: 'Deck: Mixed', x: -210 },
             { id: 'foil-variant', label: 'Deck: Foil', x: -70 },
@@ -2136,23 +2252,27 @@ export class PackOpeningController extends Component {
         ];
         for (const cfg of deckConfigs) {
             const btn = this.makeButton(debugDock, `Deck_${cfg.id}`, cfg.x, r1Y, 130, 30, cfg.label, () => {
+                this.audioRouter.onUiClick();
                 this.resetForPlayAgain(cfg.id);
             });
             this.deckButtons.set(cfg.id, btn.bg);
         }
         const godBtn = this.makeButton(debugDock, 'GodPackToggleBtn', 215, r1Y, 120, 30, 'God: OFF', () => {
             if (!this.packView) return;
+            this.audioRouter.onUiClick();
             this.packView.setGodPack(!this.packView.getGodPack());
             this.refreshUi();
         });
         this.godBtnLabel = godBtn.label;
 
         // Row 2: Flow & Timing Controls
-        const r2Y = 66;
+        const r2Y = 84;
         this.makeButton(debugDock, 'FinishBtn', -235, r2Y, 102, 30, 'Finish Tear', () => {
+            this.audioRouter.onUiClick();
             this.triggerFinishOpening();
         });
         this.makeButton(debugDock, 'SkipBtn', -124, r2Y, 102, 30, 'Skip Spread', () => {
+            this.audioRouter.onUiClick();
             const m = this.computeMetrics(this.tmpViewport, this.tmpProj);
             void m;
             this.spread.skipToSpread(this.tmpViewport);
@@ -2161,29 +2281,34 @@ export class PackOpeningController extends Component {
             this.refreshUi();
         });
         const pauseBtn = this.makeButton(debugDock, 'PauseBtn', -18, r2Y, 94, 30, 'Pause: OFF', () => {
+            this.audioRouter.onUiClick();
             this.setPausedState(!this.paused);
         });
         this.pauseBtnLabel = pauseBtn.label;
 
         const slowBtn = this.makeButton(debugDock, 'SlowMoBtn', 90, r2Y, 106, 30, 'Speed: 1.0x', () => {
+            this.audioRouter.onUiClick();
             this.timeScale = this.timeScale < 0.9 ? 1 : 0.25;
             this.refreshUi();
         });
         this.slowMoBtnLabel = slowBtn.label;
 
         const redBtn = this.makeButton(debugDock, 'ReducedBtn', 214, r2Y, 122, 30, 'Reduced: OFF', () => {
+            this.audioRouter.onUiClick();
             this.reducedMotion = !this.reducedMotion;
             this.spread.setReducedMotion(this.reducedMotion);
             this.particles.setReducedMotion(this.reducedMotion);
             this.stageImpact.setReducedMotion(this.reducedMotion);
             this.pullBanner.setReducedMotion(this.reducedMotion);
+            this.audioRouter.setReducedMotion(this.reducedMotion);
             this.refreshUi();
         });
         this.reducedBtnLabel = redBtn.label;
 
         // Row 3: Ribbon Debug Controls (`JET-15`)
-        const r3Y = 30;
+        const r3Y = 48;
         const ribbonBtn = this.makeButton(debugDock, 'RibbonToggleBtn', -215, r3Y, 124, 30, 'Ribbon: ON', () => {
+            this.audioRouter.onUiClick();
             this.ribbonEnabled = !this.ribbonEnabled;
             this.ribbonView?.setEnabled(this.ribbonEnabled);
             this.refreshUi();
@@ -2191,6 +2316,7 @@ export class PackOpeningController extends Component {
         this.ribbonBtnLabel = ribbonBtn.label;
 
         const ptrModeBtn = this.makeButton(debugDock, 'PointerModeBtn', -78, r3Y, 130, 30, 'Mode: Auto', () => {
+            this.audioRouter.onUiClick();
             const order: Array<'auto' | 'fine' | 'coarse'> = ['auto', 'fine', 'coarse'];
             this.ribbonPointerMode = order[(order.indexOf(this.ribbonPointerMode) + 1) % order.length];
             this.refreshUi();
@@ -2198,6 +2324,7 @@ export class PackOpeningController extends Component {
         this.pointerModeBtnLabel = ptrModeBtn.label;
 
         const layerBtn = this.makeButton(debugDock, 'RibbonLayerBtn', 72, r3Y, 146, 30, 'Layer: All', () => {
+            this.audioRouter.onUiClick();
             const modes: RibbonLayerDebugMode[] = ['all', 'band-only', 'seam-only', 'glow-only', 'mote-only'];
             const cur = this.ribbonView?.getLayerMode() ?? 'all';
             const next = modes[(modes.indexOf(cur) + 1) % modes.length];
@@ -2207,13 +2334,15 @@ export class PackOpeningController extends Component {
         this.ribbonLayerBtnLabel = layerBtn.label;
 
         const boundsBtn = this.makeButton(debugDock, 'RibbonBoundsBtn', 218, r3Y, 124, 30, 'Bounds: OFF', () => {
+            this.audioRouter.onUiClick();
             this.setRibbonBoundsVisible(!this.ribbonBoundsVisible);
         });
         this.ribbonBoundsBtnLabel = boundsBtn.label;
 
         // Row 4: Particle Debug Controls (`FX-18`)
-        const r4Y = -6;
+        const r4Y = 12;
         const fxBtn = this.makeButton(debugDock, 'ParticlesToggleBtn', -235, r4Y, 102, 30, 'FX: ON', () => {
+            this.audioRouter.onUiClick();
             this.particlesEnabled = !this.particlesEnabled;
             this.particleView?.setEnabled(this.particlesEnabled);
             this.refreshUi();
@@ -2221,6 +2350,7 @@ export class PackOpeningController extends Component {
         this.particlesBtnLabel = fxBtn.label;
 
         const pLayerBtn = this.makeButton(debugDock, 'ParticleLayerBtn', -114, r4Y, 122, 30, 'FX-L: ALL', () => {
+            this.audioRouter.onUiClick();
             const cur = this.particleView?.getLayerVisibility() ?? { rings: true, sparks: true, confetti: true };
             if (cur.rings && cur.sparks && cur.confetti) {
                 this.particleView?.setLayerVisibility({ rings: true, sparks: false, confetti: false });
@@ -2236,6 +2366,7 @@ export class PackOpeningController extends Component {
         this.particleLayerBtnLabel = pLayerBtn.label;
 
         this.makeButton(debugDock, 'TestBurstBtn', 0, r4Y, 92, 30, 'Test Burst', () => {
+            this.audioRouter.onUiClick();
             const m = this.computeMetrics(this.tmpViewport, this.tmpProj);
             const [mx, my] = this.projectPackLocalToCanvasCss(50, 16, 20, m);
             this.particles.emitDebugTestBurst(
@@ -2249,6 +2380,7 @@ export class PackOpeningController extends Component {
         });
 
         const previewBtn = this.makeButton(debugDock, 'PreviewRarityBtn', 118, r4Y, 128, 30, 'Preview: Foil', () => {
+            this.audioRouter.onUiClick();
             const presets: Array<{ rarity: CardRarity; foil: CardFoilVariant; label: string }> = [
                 { rarity: 'common', foil: 'reverse', label: 'Preview: Foil' },
                 { rarity: 'rare', foil: 'none', label: 'Preview: Rare' },
@@ -2275,13 +2407,15 @@ export class PackOpeningController extends Component {
         this.particlePreviewBtnLabel = previewBtn.label;
 
         const origBtn = this.makeButton(debugDock, 'OriginsBtn', 238, r4Y, 96, 30, 'Origins: OFF', () => {
+            this.audioRouter.onUiClick();
             this.setParticleOriginsVisible(!this.particleOriginsVisible);
         });
         this.particleOriginsBtnLabel = origBtn.label;
 
         // Row 5: S2.4.3 Feedback Debug Controls (`FEEDBACK-15`)
-        const r5Y = -42;
+        const r5Y = -24;
         const fbToggleBtn = this.makeButton(debugDock, 'FeedbackToggleBtn', -235, r5Y, 118, 30, 'Feedback: ON', () => {
+            this.audioRouter.onUiClick();
             this.feedbackEnabled = !this.feedbackEnabled;
             this.stageFeedbackView?.setEnabled(this.feedbackEnabled);
             if (!this.feedbackEnabled) {
@@ -2293,6 +2427,7 @@ export class PackOpeningController extends Component {
         this.feedbackBtnLabel = fbToggleBtn.label;
 
         this.makeButton(debugDock, 'ImpactUltraBtn', -112, r5Y, 112, 30, 'Impact: Ultra', () => {
+            this.audioRouter.onUiClick();
             if (this.feedbackEnabled) {
                 this.stageImpact.trigger('ultra', this.reducedMotion);
                 this.pullBanner.show('ULTRA RARE HIT', '超稀有金卡 · Helios (逆闪异画)');
@@ -2301,6 +2436,7 @@ export class PackOpeningController extends Component {
         });
 
         this.makeButton(debugDock, 'ImpactSecretBtn', 8, r5Y, 116, 30, 'Impact: Secret', () => {
+            this.audioRouter.onUiClick();
             if (this.feedbackEnabled) {
                 this.stageImpact.trigger('secret', this.reducedMotion);
                 this.pullBanner.show('SECRET RARE DISCOVERED', '秘藏幻彩出货 · Astral (棱镜星尘)');
@@ -2309,6 +2445,7 @@ export class PackOpeningController extends Component {
         });
 
         this.makeButton(debugDock, 'TestGodBannerBtn', 128, r5Y, 112, 30, 'God Banner', () => {
+            this.audioRouter.onUiClick();
             if (this.feedbackEnabled) {
                 this.pullBanner.showGodPackBanner();
             }
@@ -2319,8 +2456,43 @@ export class PackOpeningController extends Component {
             this.triggerShakePackPeek('debug');
         });
 
-        // Row 6: Live Orbit / Ribbon / Particles / Feedback Telemetry
-        this.debugInfoLabel = this.makeText(debugDock, 'DebugInfo', 'Stage: -- | Gen: 0', 0, -82, 13, 'center');
+        // Row 6: S2.4.4 Audio Controls
+        const r6Y = -60;
+        const audioMuteBtn = this.makeButton(debugDock, 'AudioMuteBtn', -235, r6Y, 104, 30, 'SFX: ON', () => {
+            this.audio.toggleMute();
+            this.refreshUi();
+        });
+        this.debugAudioMuteLabel = audioMuteBtn.label;
+
+        this.makeButton(debugDock, 'AudioVolDownBtn', -126, r6Y, 96, 30, 'Vol -10%', () => {
+            this.audio.unlock();
+            this.audio.setMasterVolume(this.audio.getMasterVolume() - 0.1);
+            this.audioRouter.onUiClick();
+            this.refreshUi();
+        });
+
+        const volUpBtn = this.makeButton(debugDock, 'AudioVolUpBtn', -18, r6Y, 104, 30, 'Vol+: 78%', () => {
+            this.audio.unlock();
+            this.audio.setMasterVolume(this.audio.getMasterVolume() + 0.1);
+            this.audioRouter.onUiClick();
+            this.refreshUi();
+        });
+        this.debugAudioVolLabel = volUpBtn.label;
+
+        this.makeButton(debugDock, 'TestGodBurstSfxBtn', 100, r6Y, 114, 30, 'SFX: GodBurst', () => {
+            this.audio.unlock();
+            this.audio.burst(true);
+            this.refreshUi();
+        });
+
+        this.makeButton(debugDock, 'TestSecretFlipSfxBtn', 228, r6Y, 122, 30, 'SFX: SecretFlip', () => {
+            this.audio.unlock();
+            this.audio.cardFlip('secret', 2);
+            this.refreshUi();
+        });
+
+        // Row 7: Live Orbit / Ribbon / Particles / Feedback / Audio Telemetry
+        this.debugInfoLabel = this.makeText(debugDock, 'DebugInfo', 'Stage: -- | Gen: 0', 0, -102, 13, 'center');
 
         this.rescaleUiForViewport();
         this.refreshUi();
@@ -2328,6 +2500,9 @@ export class PackOpeningController extends Component {
 
     private setPausedState(paused: boolean): void {
         this.paused = paused;
+        if (paused) {
+            this.audioRouter.onStopRip();
+        }
         this.tearSequence.setPaused(paused);
         this.spread.setPaused(paused);
         this.refreshUi();
@@ -2546,8 +2721,22 @@ export class PackOpeningController extends Component {
             this.luckBtnNode.setPosition(luckX, 0, 0);
         }
 
+        const audioMuted = this.audio.isMuted();
+        const audioVolPct = Math.round(this.audio.getMasterVolume() * 100);
+        if (this.muteToggleLabel) {
+            this.muteToggleLabel.string = audioMuted ? '声音: 静音' : '声音: 开';
+        }
+        if (this.muteToggleBg) {
+            this.paintButtonBg(this.muteToggleBg, 84, 32, !audioMuted);
+        }
         if (this.debugToggleLabel) {
             this.debugToggleLabel.string = this.debugPanelVisible ? 'Debug: ON' : 'Debug: OFF';
+        }
+        if (this.debugAudioMuteLabel) {
+            this.debugAudioMuteLabel.string = audioMuted ? 'SFX: MUTE' : 'SFX: ON';
+        }
+        if (this.debugAudioVolLabel) {
+            this.debugAudioVolLabel.string = `Vol+: ${audioVolPct}%`;
         }
         if (this.debugDockNode) {
             this.debugDockNode.active = this.debugPanelVisible;
@@ -2610,7 +2799,8 @@ export class PackOpeningController extends Component {
             const orbitS = this.spread.orbitStartedAtSec !== null ? this.spread.orbitStartedAtSec.toFixed(2) : '--';
             const ribV = this.ribbonView?.getTelemetry().vertexCount ?? 0;
             const pTel = this.particles.getTelemetry();
-            this.debugInfoLabel.string = `Gen ${this.spread.openingGeneration} | Orbit@${orbitS}s | Rib ${this.ribbonJet.activeBandCount}/32 V:${ribV} | FX C:${pTel.visibleConfettiCount}/${pTel.activeConfettiCount} S:${pTel.activeSparkCount} R:${pTel.activeRingCount} | DC:${dc} (${this.cpuUpdateMs.toFixed(2)}ms)`;
+            const aTel = this.audio.getTelemetry();
+            this.debugInfoLabel.string = `Gen ${this.spread.openingGeneration} | Orbit@${orbitS}s | Rib ${this.ribbonJet.activeBandCount}/32 V:${ribV} | FX C:${pTel.visibleConfettiCount}/${pTel.activeConfettiCount} S:${pTel.activeSparkCount} R:${pTel.activeRingCount} | SFX V:${aTel.activeVoiceCount}/D:${aTel.droppedVoiceCount} | DC:${dc} (${this.cpuUpdateMs.toFixed(2)}ms)`;
         }
     }
 
@@ -2900,6 +3090,7 @@ export class PackOpeningController extends Component {
                             flareVisible: fbTel?.flareVisible ?? false,
                         };
                     })(),
+                    audio: this.audio.getTelemetry(),
                     eventLog: this.eventLog.slice(),
                 };
             },
@@ -2920,6 +3111,7 @@ export class PackOpeningController extends Component {
                 this.particles.setReducedMotion(enabled);
                 this.stageImpact.setReducedMotion(enabled);
                 this.pullBanner.setReducedMotion(enabled);
+                this.audioRouter.setReducedMotion(enabled);
                 this.refreshUi();
             },
             setPaused: (paused: boolean) => {
@@ -3012,6 +3204,73 @@ export class PackOpeningController extends Component {
                 );
                 this.refreshUi();
                 return ok;
+            },
+            unlockAudio: () => {
+                this.audio.unlock();
+                this.refreshUi();
+            },
+            setMuted: (muted: boolean) => {
+                this.audio.setMuted(muted);
+                this.refreshUi();
+            },
+            toggleMute: () => {
+                const res = this.audio.toggleMute();
+                this.refreshUi();
+                return res;
+            },
+            setMasterVolume: (volume: number) => {
+                this.audio.setMasterVolume(volume);
+                this.refreshUi();
+            },
+            setRipIntensity: (intensity: number) => {
+                this.audio.setRip(intensity);
+            },
+            playDebugSfx: (event: SfxEventName, arg1?: unknown, arg2?: unknown) => {
+                this.audio.unlock();
+                switch (event) {
+                    case 'packArrive':
+                        this.audio.packArrive();
+                        break;
+                    case 'grab':
+                        this.audio.grab();
+                        break;
+                    case 'ouch':
+                        this.audio.ouch();
+                        break;
+                    case 'setRip':
+                        this.audio.setRip(typeof arg1 === 'number' ? arg1 : 0);
+                        break;
+                    case 'relief':
+                        this.audio.relief();
+                        break;
+                    case 'boing':
+                        this.audio.boing();
+                        break;
+                    case 'burst':
+                        this.audio.burst(Boolean(arg1));
+                        break;
+                    case 'shake':
+                        this.audio.shake(typeof arg1 === 'number' ? arg1 : 2);
+                        break;
+                    case 'swirl':
+                        this.audio.swirl(typeof arg1 === 'number' ? arg1 : ORBIT_DURATION_SEC);
+                        break;
+                    case 'cardLand':
+                        this.audio.cardLand(typeof arg1 === 'number' ? arg1 : 2);
+                        break;
+                    case 'cardTease':
+                        this.audio.cardTease((arg1 as CardRarity) || 'ultra', typeof arg2 === 'number' ? arg2 : 2);
+                        break;
+                    case 'cardFlip':
+                        this.audio.cardFlip((arg1 as CardRarity) || 'secret', typeof arg2 === 'number' ? arg2 : 2);
+                        break;
+                    case 'cardHover':
+                        this.audio.cardHover(typeof arg1 === 'number' ? arg1 : 2);
+                        break;
+                    case 'click':
+                        this.audio.click();
+                        break;
+                }
             },
             finishTear: () => this.triggerFinishOpening(),
             skipToSpread: () => {

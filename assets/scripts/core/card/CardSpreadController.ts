@@ -15,11 +15,17 @@ import {
     type CardDefinition,
     type CardFoilVariant,
     EMBER_CARD,
+    FACET_CARD,
     HELIOS_CARD,
     MOCHI_CARD,
+    NIMBUS_CARD,
     ORBIT_CARD,
     PRISMIX_CARD,
     RARITY_META,
+    SPROUT_CARD,
+    TIDE_CARD,
+    VORTEX_CARD,
+    VOXEL_CARD,
 } from './CardData';
 import { type ComputedFanSlot, computeFanSlotPose } from './CardFanLayout';
 import {
@@ -39,7 +45,7 @@ import {
 
 export type OpeningStageState = 'enter' | 'idle' | 'open' | 'spread';
 export type CardSpreadPhase = 'inside' | 'ejected' | 'orbit' | 'fanned';
-export type TestDeckId = 'mixed' | 'foil-variant' | 'all-high-rarity';
+export type TestDeckId = 'mixed' | 'foil-variant' | 'all-high-rarity' | 'catalog-a' | 'catalog-b';
 
 export interface PackCardEntry {
     instanceId: string;
@@ -140,6 +146,22 @@ const FIXED_HIGH_RARITY_ENTRIES: readonly PackCardEntry[] = [
     { instanceId: 'high_4_orbit_none', cardDefinition: ORBIT_CARD, foilVariant: 'none' },
 ];
 
+const FIXED_CATALOG_A_ENTRIES: readonly PackCardEntry[] = [
+    { instanceId: 'catA_0_voxel_none', cardDefinition: VOXEL_CARD, foilVariant: 'none' },
+    { instanceId: 'catA_1_sprout_none', cardDefinition: SPROUT_CARD, foilVariant: 'none' },
+    { instanceId: 'catA_2_cloudy_none', cardDefinition: NIMBUS_CARD, foilVariant: 'none' },
+    { instanceId: 'catA_3_ripple_reverse', cardDefinition: TIDE_CARD, foilVariant: 'reverse' },
+    { instanceId: 'catA_4_nebula_none', cardDefinition: VORTEX_CARD, foilVariant: 'none' },
+];
+
+const FIXED_CATALOG_B_ENTRIES: readonly PackCardEntry[] = [
+    { instanceId: 'catB_0_amethyst_none', cardDefinition: FACET_CARD, foilVariant: 'none' },
+    { instanceId: 'catB_1_ripple_none', cardDefinition: TIDE_CARD, foilVariant: 'none' },
+    { instanceId: 'catB_2_voxel_prism', cardDefinition: VOXEL_CARD, foilVariant: 'prism' },
+    { instanceId: 'catB_3_mochi_reverse', cardDefinition: MOCHI_CARD, foilVariant: 'reverse' },
+    { instanceId: 'catB_4_saturn_none', cardDefinition: ORBIT_CARD, foilVariant: 'none' },
+];
+
 export const FIXED_TEST_DECKS: Record<TestDeckId, PackOpeningData> = {
     mixed: {
         id: 'mixed',
@@ -162,10 +184,28 @@ export const FIXED_TEST_DECKS: Record<TestDeckId, PackOpeningData> = {
         themeId: 'prism-blue',
         entries: FIXED_HIGH_RARITY_ENTRIES,
     },
+    'catalog-a': {
+        id: 'catalog-a',
+        label: '扩展图鉴包 A (Voxel..Vortex)',
+        isGodPack: false,
+        themeId: 'prism-blue',
+        entries: FIXED_CATALOG_A_ENTRIES,
+    },
+    'catalog-b': {
+        id: 'catalog-b',
+        label: '扩展图鉴包 B (Facet/Tide/Voxel/Mochi/Orbit)',
+        isGodPack: false,
+        themeId: 'solar-gold',
+        entries: FIXED_CATALOG_B_ENTRIES,
+    },
 };
 
 export function getFixedTestDeck(id: TestDeckId): PackOpeningData {
-    return FIXED_TEST_DECKS[id] ?? FIXED_TEST_DECKS.mixed;
+    const deck = FIXED_TEST_DECKS[id];
+    if (!deck) {
+        throw new Error(`Unknown test deck id: "${String(id)}"`);
+    }
+    return deck;
 }
 
 export class CardSpreadController {

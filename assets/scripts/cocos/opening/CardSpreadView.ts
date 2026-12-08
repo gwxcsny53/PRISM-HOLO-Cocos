@@ -1,8 +1,8 @@
 import { Camera, EffectAsset, Mat4, Node, Texture2D, Vec3, geometry, resources } from 'cc';
-import type { CardDefinition } from '../../core/card/CardData';
+import { type CardDefinition, resolveFullArtResourcePath } from '../../core/card/CardData';
 import { isLocalCardPointHit } from '../../core/card/CardInteractionController';
 import type { CardSpreadItem, PackOpeningData } from '../../core/card/CardSpreadController';
-import { CardPrintBuilder } from '../card/CardPrintBuilder';
+import { CardPrintBuilder, type PrintCacheSummaryStats } from '../card/CardPrintBuilder';
 import { CardView, type CardResourceStats } from '../card/CardView';
 
 export interface CardSpreadViewAssets {
@@ -48,6 +48,7 @@ export interface SpreadResourceSummary {
     uniqueCachedPrintTextures: number;
     scopeRefCount: number;
     perCardStats: CardResourceStats[];
+    cacheStats?: PrintCacheSummaryStats;
 }
 
 /**
@@ -59,6 +60,8 @@ export class CardSpreadView {
     public readonly root: Node;
     private readonly cardViews: CardView[] = [];
     private readonly charTexCache = new Map<string, Texture2D>();
+    private readonly fullArtTexCache = new Map<string, Texture2D>();
+    private readonly inflightTexLoads = new Map<string, Array<(tex: Texture2D | null) => void>>();
     private readonly fallbackCharTex: Texture2D;
     private deckLoadToken = 0;
     private destroyed = false;
@@ -114,15 +117,33 @@ export class CardSpreadView {
         for (let i = 0; i < count; i++) {
             const entry = deck.entries[i];
             const cv = this.cardViews[i];
-            const cached = this.charTexCache.get(entry.cardDefinition.character.resourcePath);
-            const tex = cached && cached.isValid ? cached : this.fallbackCharTex;
+            const cachedChar = this.charTexCache.get(entry.cardDefinition.character.resourcePath);
+            const charTex = cachedChar && cachedChar.isValid ? cachedChar : this.fallbackCharTex;
+            const fullArtPath = resolveFullArtResourcePath(entry.cardDefinition);
+            const cachedFullArt = fullArtPath ? this.fullArtTexCache.get(fullArtPath) : undefined;
+            const fullArtTex = cachedFullArt && cachedFullArt.isValid ? cachedFullArt : null;
 
-            cv.setCard(entry.cardDefinition, tex, entry.foilVariant);
+            cv.setCard(entry.cardDefinition, charTex, entry.foilVariant, fullArtTex);
 
-            if (!cached || !cached.isValid) {
-                this.loadCharTexAsync(entry.cardDefinition.character.resourcePath, (loadedTex) => {
+            if (!cachedChar || !cachedChar.isValid) {
+                this.loadTexAsync(entry.cardDefinition.character.resourcePath, this.charTexCache, (loadedTex) => {
                     if (this.destroyed || token !== this.deckLoadToken || !cv.root.isValid) return;
-                    cv.setCard(entry.cardDefinition, loadedTex, entry.foilVariant);
+                    const resolvedChar =
+                        loadedTex && loadedTex.isValid
+                            ? loadedTex
+                            : CardPrintBuilder.getSharedMissingPlaceholderTexture();
+                    const latestFullArt = fullArtPath ? this.fullArtTexCache.get(fullArtPath) ?? null : null;
+                    cv.setCard(entry.cardDefinition, resolvedChar, entry.foilVariant, latestFullArt);
+                });
+            }
+
+            if (fullArtPath && (!cachedFullArt || !cachedFullArt.isValid)) {
+                this.loadTexAsync(fullArtPath, this.fullArtTexCache, (loadedFullArt) => {
+                    if (this.destroyed || token !== this.deckLoadToken || !cv.root.isValid) return;
+                    const latestChar =
+                        this.charTexCache.get(entry.cardDefinition.character.resourcePath) ??
+                        CardPrintBuilder.getSharedMissingPlaceholderTexture();
+                    cv.setCard(entry.cardDefinition, latestChar, entry.foilVariant, loadedFullArt);
                 });
             }
         }
@@ -312,7 +333,7 @@ export class CardSpreadView {
             totalMaterials += st.materialCount;
             totalOwnedTextures += st.ownedTextureCount;
         }
-        const cacheStats = CardPrintBuilder.getCachedPrintStats();
+        const cacheStats = CardPrintBuilder.getDetailedCacheStats();
         return {
             cardCount: this.cardViews.length,
             totalMeshes,
@@ -321,6 +342,7 @@ export class CardSpreadView {
             uniqueCachedPrintTextures: cacheStats.uniqueTextures,
             scopeRefCount: cacheStats.scopeRefCount,
             perCardStats,
+            cacheStats,
         };
     }
 
@@ -333,6 +355,8 @@ export class CardSpreadView {
         }
         this.cardViews.length = 0;
         this.charTexCache.clear();
+        this.fullArtTexCache.clear();
+        this.inflightTexLoads.clear();
         if (this.root.isValid) {
             this.root.destroy();
         }
@@ -343,20 +367,34 @@ export class CardSpreadView {
         return cached && cached.isValid ? cached : this.fallbackCharTex;
     }
 
-    private loadCharTexAsync(resourcePath: string, cb: (tex: Texture2D) => void): void {
-        const cached = this.charTexCache.get(resourcePath);
+    private loadTexAsync(
+        resourcePath: string,
+        targetCache: Map<string, Texture2D>,
+        cb: (tex: Texture2D | null) => void,
+    ): void {
+        const cached = targetCache.get(resourcePath);
         if (cached && cached.isValid) {
             cb(cached);
             return;
         }
+        const existingWaiters = this.inflightTexLoads.get(resourcePath);
+        if (existingWaiters) {
+            existingWaiters.push(cb);
+            return;
+        }
+        const waiters: Array<(tex: Texture2D | null) => void> = [cb];
+        this.inflightTexLoads.set(resourcePath, waiters);
         resources.load(resourcePath, Texture2D, (err, asset) => {
+            const callbacks = this.inflightTexLoads.get(resourcePath) ?? waiters;
+            this.inflightTexLoads.delete(resourcePath);
             if (this.destroyed) return;
             if (err || !asset) {
-                console.error(`[CardSpreadView] Failed to load character texture ${resourcePath}:`, err);
+                console.error(`[CardSpreadView] Failed to load texture ${resourcePath}:`, err);
+                for (const fn of callbacks) fn(null);
                 return;
             }
-            this.charTexCache.set(resourcePath, asset);
-            cb(asset);
+            targetCache.set(resourcePath, asset);
+            for (const fn of callbacks) fn(asset);
         });
     }
 }

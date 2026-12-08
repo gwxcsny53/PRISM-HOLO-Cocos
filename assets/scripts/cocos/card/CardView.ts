@@ -1,5 +1,10 @@
 import { Color, EffectAsset, Material, Mesh, MeshRenderer, Node, Texture2D, Vec3, Vec4, utils } from 'cc';
-import type { CardDefinition, CardFoilVariant } from '../../core/card/CardData';
+import {
+    type CardDefinition,
+    type CardFoilVariant,
+    isCharacterRigActive,
+    isFullArtCard,
+} from '../../core/card/CardData';
 import {
     type CardCharQuadLayout,
     type CardDimensions,
@@ -23,7 +28,7 @@ import {
 } from '../../core/card/CardHoloData';
 import type { CardMotionFrame } from '../../core/card/CardMotionController';
 import type { RawMeshData } from '../../core/pack/PackGeometry';
-import { CardPrintBuilder } from './CardPrintBuilder';
+import { CardPrintBuilder, type PrintTextureLease } from './CardPrintBuilder';
 
 function createCocosMeshFromRaw(raw: RawMeshData): Mesh {
     return utils.MeshUtils.createMesh({
@@ -43,7 +48,8 @@ export interface CardViewAssets {
     backEffect?: EffectAsset | null;
     auraEffect?: EffectAsset | null;
     characterBodyTexture: Texture2D;
-    /** When true, bind immutable cached textures from CardPrintBuilder (never mutated or destroyed per instance). */
+    fullArtTexture?: Texture2D | null;
+    /** When true, bind reference-counted cached textures from CardPrintBuilder. */
     useSharedPrintCache?: boolean;
 }
 
@@ -87,6 +93,13 @@ export class CardView {
     private charBodyTex: Texture2D;
     private charJoyTex: Texture2D | null;
     private readonly ownsPrintTextures: boolean;
+
+    // Active reference-counted leases when `ownsPrintTextures === false`
+    private frontBaseLease: PrintTextureLease | null = null;
+    private frontPlaqueLease: PrintTextureLease | null = null;
+    private sideLease: PrintTextureLease | null = null;
+    private charBodyLease: PrintTextureLease | null = null;
+    private charJoyLease: PrintTextureLease | null = null;
 
     // Shared across CardView instances; NEVER destroyed in instance `destroy()`.
     private readonly sharedBackBaseTex: Texture2D;
@@ -150,6 +163,7 @@ export class CardView {
     private lastJoyOpacity = -1;
     private lastJoyScale = -1;
     private lastCharOverallOpacity = -1;
+    private lastRigActiveFlag = -1;
     private lastCrestScale = -1;
     private lastCrestGlow = -1;
     private lastAuraBorderMix = -1;
@@ -180,10 +194,6 @@ export class CardView {
             ? createCocosMeshFromRaw(buildCardBackAuraQuadMesh(this.dims, 1.42, 1.3))
             : null;
 
-        // Per-card owned OR shared cached textures + shared static textures
-        this.sideTex = this.ownsPrintTextures
-            ? CardPrintBuilder.buildSideEdgeTexture(card.edgeColor)
-            : CardPrintBuilder.getCachedSideTexture(card.edgeColor);
         this.sharedGlitterTex = CardPrintBuilder.getSharedGlitterTexture();
         this.sharedBackBaseTex = this.usingBackShader
             ? CardPrintBuilder.getSharedBackBaseTexture()
@@ -192,35 +202,60 @@ export class CardView {
         this.sharedEyeTex = CardPrintBuilder.getSharedEyeTexture();
         this.sharedMouthTex = CardPrintBuilder.getSharedMouthTexture();
 
-        if (this.usingHoloShader) {
-            this.frontBaseTex = this.ownsPrintTextures
-                ? CardPrintBuilder.buildFrontBaseTexture(card)
-                : CardPrintBuilder.getCachedFrontBaseTexture(card);
-            this.frontPlaqueTex = this.ownsPrintTextures
-                ? CardPrintBuilder.buildFrontPlaqueTexture(card, this.variant)
-                : CardPrintBuilder.getCachedPlaqueTexture(card, this.variant);
+        if (this.ownsPrintTextures) {
+            this.sideTex = CardPrintBuilder.buildSideEdgeTexture(card.edgeColor);
+            if (this.usingHoloShader) {
+                this.frontBaseTex = CardPrintBuilder.buildFrontBaseTexture(card, undefined, assets.fullArtTexture);
+                this.frontPlaqueTex = CardPrintBuilder.buildFrontPlaqueTexture(card, this.variant);
+            } else {
+                this.frontBaseTex = CardPrintBuilder.buildCompositeFrontFallbackTexture(
+                    card,
+                    this.variant,
+                    undefined,
+                    assets.fullArtTexture,
+                );
+                this.frontPlaqueTex = null;
+            }
+            if (this.usingCharShader) {
+                this.charBodyTex = CardPrintBuilder.buildCharacterBodyTexture(assets.characterBodyTexture);
+                this.charJoyTex = CardPrintBuilder.buildCharacterJoyTexture(card);
+            } else {
+                this.charBodyTex = CardPrintBuilder.buildCharacterTexture(card, assets.characterBodyTexture);
+                this.charJoyTex = null;
+            }
         } else {
-            this.frontBaseTex = this.ownsPrintTextures
-                ? CardPrintBuilder.buildCompositeFrontFallbackTexture(card, this.variant)
-                : CardPrintBuilder.getCachedCompositeFrontFallbackTexture(card, this.variant);
-            this.frontPlaqueTex = null;
-        }
-
-        if (this.usingCharShader) {
-            this.charBodyTex = this.ownsPrintTextures
-                ? CardPrintBuilder.buildCharacterBodyTexture(assets.characterBodyTexture)
-                : CardPrintBuilder.getCachedCharBodyTexture(card, assets.characterBodyTexture);
-            this.charJoyTex = this.ownsPrintTextures
-                ? CardPrintBuilder.buildCharacterJoyTexture(card)
-                : CardPrintBuilder.getCachedCharJoyTexture(card);
-        } else {
-            this.charBodyTex = this.ownsPrintTextures
-                ? CardPrintBuilder.buildCharacterTexture(card, assets.characterBodyTexture)
-                : CardPrintBuilder.getCachedCompositeCharacterTexture(card, assets.characterBodyTexture);
-            this.charJoyTex = null;
+            this.sideLease = CardPrintBuilder.acquireCachedSide(card.edgeColor);
+            this.sideTex = this.sideLease.texture;
+            if (this.usingHoloShader) {
+                this.frontBaseLease = CardPrintBuilder.acquireCachedFrontBase(card, assets.fullArtTexture);
+                this.frontPlaqueLease = CardPrintBuilder.acquireCachedPlaque(card, this.variant);
+                this.frontBaseTex = this.frontBaseLease.texture;
+                this.frontPlaqueTex = this.frontPlaqueLease.texture;
+            } else {
+                this.frontBaseLease = CardPrintBuilder.acquireCachedCompositeFrontFallback(
+                    card,
+                    this.variant,
+                    assets.fullArtTexture,
+                );
+                this.frontBaseTex = this.frontBaseLease.texture;
+                this.frontPlaqueTex = null;
+            }
+            if (this.usingCharShader) {
+                this.charBodyLease = CardPrintBuilder.acquireCachedCharBody(card, assets.characterBodyTexture);
+                this.charJoyLease = CardPrintBuilder.acquireCachedCharJoy(card);
+                this.charBodyTex = this.charBodyLease.texture;
+                this.charJoyTex = this.charJoyLease.texture;
+            } else {
+                this.charBodyLease = CardPrintBuilder.acquireCachedCompositeCharacter(card, assets.characterBodyTexture);
+                this.charBodyTex = this.charBodyLease.texture;
+                this.charJoyTex = null;
+            }
         }
 
         // Front Material
+        const initShadowAlpha = isFullArtCard(card) ? 0 : 1;
+        this.tmpFx.set(initShadowAlpha, 0, 0, 0);
+        this.lastCharShadowAlpha = initShadowAlpha;
         this.frontMat = new Material();
         if (assets.holoEffect) {
             this.frontMat.initialize({ effectAsset: assets.holoEffect, technique: 0 });
@@ -295,12 +330,18 @@ export class CardView {
             this.charLayout.centerY,
             this.charLayout.frontZ + this.charLayout.popZ,
         );
+        this.charNode.active = !isFullArtCard(card);
 
         this.syncHoloUniforms(true);
     }
 
     /** Switches displayed card definition in-place without allocating new meshes or materials. */
-    public setCard(card: CardDefinition, characterBodyTexture: Texture2D, nextVariant?: CardFoilVariant): void {
+    public setCard(
+        card: CardDefinition,
+        characterBodyTexture: Texture2D,
+        nextVariant?: CardFoilVariant,
+        fullArtTexture?: Texture2D | null,
+    ): void {
         if (this.destroyed) return;
         this.card = card;
         if (nextVariant !== undefined) {
@@ -308,14 +349,21 @@ export class CardView {
         }
         this.holoConfig = resolveCardHoloConfig(card.rarity, this.variant);
 
+        const fullArt = isFullArtCard(card);
+
         if (this.ownsPrintTextures) {
             if (this.usingHoloShader && this.frontPlaqueTex) {
-                CardPrintBuilder.buildFrontBaseTexture(card, this.frontBaseTex);
+                CardPrintBuilder.buildFrontBaseTexture(card, this.frontBaseTex, fullArtTexture);
                 CardPrintBuilder.buildFrontPlaqueTexture(card, this.variant, this.frontPlaqueTex);
                 this.frontMat.setProperty('basePrintTex', this.frontBaseTex);
                 this.frontMat.setProperty('plaqueTex', this.frontPlaqueTex);
             } else {
-                CardPrintBuilder.buildCompositeFrontFallbackTexture(card, this.variant, this.frontBaseTex);
+                CardPrintBuilder.buildCompositeFrontFallbackTexture(
+                    card,
+                    this.variant,
+                    this.frontBaseTex,
+                    fullArtTexture,
+                );
                 this.frontMat.setProperty('mainTexture', this.frontBaseTex);
             }
 
@@ -333,28 +381,64 @@ export class CardView {
                 this.charMat.setProperty('mainTexture', this.charBodyTex);
             }
         } else {
+            // Acquire and bind ALL replacement leases BEFORE releasing previous leases so live textures stay safe.
             if (this.usingHoloShader) {
-                this.frontBaseTex = CardPrintBuilder.getCachedFrontBaseTexture(card);
-                this.frontPlaqueTex = CardPrintBuilder.getCachedPlaqueTexture(card, this.variant);
+                const nextBaseLease = CardPrintBuilder.acquireCachedFrontBase(card, fullArtTexture);
+                const nextPlaqueLease = CardPrintBuilder.acquireCachedPlaque(card, this.variant);
+                this.frontBaseTex = nextBaseLease.texture;
+                this.frontPlaqueTex = nextPlaqueLease.texture;
                 this.frontMat.setProperty('basePrintTex', this.frontBaseTex);
                 this.frontMat.setProperty('plaqueTex', this.frontPlaqueTex);
+                CardPrintBuilder.releasePrintLease(this.frontBaseLease);
+                CardPrintBuilder.releasePrintLease(this.frontPlaqueLease);
+                this.frontBaseLease = nextBaseLease;
+                this.frontPlaqueLease = nextPlaqueLease;
             } else {
-                this.frontBaseTex = CardPrintBuilder.getCachedCompositeFrontFallbackTexture(card, this.variant);
+                const nextFallbackLease = CardPrintBuilder.acquireCachedCompositeFrontFallback(
+                    card,
+                    this.variant,
+                    fullArtTexture,
+                );
+                this.frontBaseTex = nextFallbackLease.texture;
                 this.frontMat.setProperty('mainTexture', this.frontBaseTex);
+                CardPrintBuilder.releasePrintLease(this.frontBaseLease);
+                this.frontBaseLease = nextFallbackLease;
             }
 
-            this.sideTex = CardPrintBuilder.getCachedSideTexture(card.edgeColor);
+            const nextSideLease = CardPrintBuilder.acquireCachedSide(card.edgeColor);
+            this.sideTex = nextSideLease.texture;
             this.sideMat.setProperty('mainTexture', this.sideTex);
+            CardPrintBuilder.releasePrintLease(this.sideLease);
+            this.sideLease = nextSideLease;
 
             if (this.usingCharShader) {
-                this.charBodyTex = CardPrintBuilder.getCachedCharBodyTexture(card, characterBodyTexture);
-                this.charJoyTex = CardPrintBuilder.getCachedCharJoyTexture(card);
+                const nextBodyLease = CardPrintBuilder.acquireCachedCharBody(card, characterBodyTexture);
+                const nextJoyLease = CardPrintBuilder.acquireCachedCharJoy(card);
+                this.charBodyTex = nextBodyLease.texture;
+                this.charJoyTex = nextJoyLease.texture;
                 this.charMat.setProperty('bodyTex', this.charBodyTex);
                 this.charMat.setProperty('joyTex', this.charJoyTex);
+                CardPrintBuilder.releasePrintLease(this.charBodyLease);
+                CardPrintBuilder.releasePrintLease(this.charJoyLease);
+                this.charBodyLease = nextBodyLease;
+                this.charJoyLease = nextJoyLease;
                 this.syncCharacterRigUniforms();
             } else {
-                this.charBodyTex = CardPrintBuilder.getCachedCompositeCharacterTexture(card, characterBodyTexture);
+                const nextCharLease = CardPrintBuilder.acquireCachedCompositeCharacter(card, characterBodyTexture);
+                this.charBodyTex = nextCharLease.texture;
                 this.charMat.setProperty('mainTexture', this.charBodyTex);
+                CardPrintBuilder.releasePrintLease(this.charBodyLease);
+                this.charBodyLease = nextCharLease;
+            }
+        }
+
+        this.charNode.active = !fullArt;
+        if (this.usingHoloShader) {
+            const targetShadow = fullArt ? 0 : 1;
+            if (Math.abs(this.lastCharShadowAlpha - targetShadow) > 1e-3) {
+                this.tmpFx.set(targetShadow, 0, 0, 0);
+                this.frontMat.setProperty('fxParams', this.tmpFx);
+                this.lastCharShadowAlpha = targetShadow;
             }
         }
 
@@ -362,7 +446,7 @@ export class CardView {
         this.syncHoloUniforms(true);
     }
 
-    public setFoilVariant(variant: CardFoilVariant): void {
+    public setFoilVariant(variant: CardFoilVariant, fullArtTexture?: Texture2D | null): void {
         if (this.destroyed || this.variant === variant) return;
         this.variant = variant;
         this.holoConfig = resolveCardHoloConfig(this.card.rarity, this.variant);
@@ -371,16 +455,31 @@ export class CardView {
                 CardPrintBuilder.buildFrontPlaqueTexture(this.card, this.variant, this.frontPlaqueTex);
                 this.frontMat.setProperty('plaqueTex', this.frontPlaqueTex);
             } else {
-                CardPrintBuilder.buildCompositeFrontFallbackTexture(this.card, this.variant, this.frontBaseTex);
+                CardPrintBuilder.buildCompositeFrontFallbackTexture(
+                    this.card,
+                    this.variant,
+                    this.frontBaseTex,
+                    fullArtTexture,
+                );
                 this.frontMat.setProperty('mainTexture', this.frontBaseTex);
             }
         } else {
             if (this.usingHoloShader) {
-                this.frontPlaqueTex = CardPrintBuilder.getCachedPlaqueTexture(this.card, this.variant);
+                const nextPlaqueLease = CardPrintBuilder.acquireCachedPlaque(this.card, this.variant);
+                this.frontPlaqueTex = nextPlaqueLease.texture;
                 this.frontMat.setProperty('plaqueTex', this.frontPlaqueTex);
+                CardPrintBuilder.releasePrintLease(this.frontPlaqueLease);
+                this.frontPlaqueLease = nextPlaqueLease;
             } else {
-                this.frontBaseTex = CardPrintBuilder.getCachedCompositeFrontFallbackTexture(this.card, this.variant);
+                const nextFallbackLease = CardPrintBuilder.acquireCachedCompositeFrontFallback(
+                    this.card,
+                    this.variant,
+                    fullArtTexture,
+                );
+                this.frontBaseTex = nextFallbackLease.texture;
                 this.frontMat.setProperty('mainTexture', this.frontBaseTex);
+                CardPrintBuilder.releasePrintLease(this.frontBaseLease);
+                this.frontBaseLease = nextFallbackLease;
             }
         }
         this.holoUniformsDirty = true;
@@ -440,10 +539,12 @@ export class CardView {
         this.root.setRotationFromEuler(rx, ry, rz);
     }
 
-    /** Restores default S2.3.2 material debug presentation (full character popped, no back aura). */
+    /** Restores default S2.3.2 material debug presentation (full character popped unless full-art, no back aura). */
     public setMaterialDebugPresentation(): void {
         if (this.destroyed) return;
-        this.charNode.active = true;
+        const fullArt = isFullArtCard(this.card);
+        const rigFlag = isCharacterRigActive(this.card) ? 1 : 0;
+        this.charNode.active = !fullArt;
         this.charNode.setPosition(
             this.charLayout.centerX,
             this.charLayout.centerY,
@@ -451,7 +552,7 @@ export class CardView {
         );
         if (this.usingCharShader) {
             this.tmpExprA.set(1, 1, 1, 0);
-            this.tmpExprB.set(0.86, 1, this.card.character.rigged !== false ? 1 : 0, 0);
+            this.tmpExprB.set(0.86, 1, rigFlag, 0);
             this.charMat.setProperty('exprParamsA', this.tmpExprA);
             this.charMat.setProperty('exprParamsB', this.tmpExprB);
             this.lastEyeScaleY = 1;
@@ -460,11 +561,13 @@ export class CardView {
             this.lastJoyOpacity = 0;
             this.lastJoyScale = 0.86;
             this.lastCharOverallOpacity = 1;
+            this.lastRigActiveFlag = rigFlag;
         }
-        if (this.usingHoloShader && Math.abs(this.lastCharShadowAlpha - 1) > 1e-3) {
-            this.tmpFx.set(1, 0, 0, 0);
+        const shadowTarget = fullArt ? 0 : 1;
+        if (this.usingHoloShader && Math.abs(this.lastCharShadowAlpha - shadowTarget) > 1e-3) {
+            this.tmpFx.set(shadowTarget, 0, 0, 0);
             this.frontMat.setProperty('fxParams', this.tmpFx);
-            this.lastCharShadowAlpha = 1;
+            this.lastCharShadowAlpha = shadowTarget;
         }
         if (this.auraNode) {
             this.auraNode.active = false;
@@ -494,8 +597,11 @@ export class CardView {
         );
         this.root.setScale(frame.worldScale, frame.worldScale, frame.worldScale);
 
-        // Character 90° pop-out & visibility
-        const charVisible = frame.charOpacity > 0.002;
+        const fullArt = isFullArtCard(this.card);
+        const rigFlag = isCharacterRigActive(this.card) ? 1 : 0;
+
+        // Character 90° pop-out & visibility (suppressed on full-art cards)
+        const charVisible = !fullArt && frame.charOpacity > 0.002;
         if (this.charNode.active !== charVisible) {
             this.charNode.active = charVisible;
         }
@@ -513,15 +619,11 @@ export class CardView {
                     Math.abs(exp.normalScale - this.lastNormalScale) > 1e-3 ||
                     Math.abs(exp.joyOpacity - this.lastJoyOpacity) > 1e-3 ||
                     Math.abs(exp.joyScale - this.lastJoyScale) > 1e-3 ||
-                    Math.abs(frame.charOpacity - this.lastCharOverallOpacity) > 1e-3
+                    Math.abs(frame.charOpacity - this.lastCharOverallOpacity) > 1e-3 ||
+                    rigFlag !== this.lastRigActiveFlag
                 ) {
                     this.tmpExprA.set(exp.eyeScaleY, exp.normalOpacity, exp.normalScale, exp.joyOpacity);
-                    this.tmpExprB.set(
-                        exp.joyScale,
-                        frame.charOpacity,
-                        this.card.character.rigged !== false ? 1 : 0,
-                        0,
-                    );
+                    this.tmpExprB.set(exp.joyScale, frame.charOpacity, rigFlag, 0);
                     this.charMat.setProperty('exprParamsA', this.tmpExprA);
                     this.charMat.setProperty('exprParamsB', this.tmpExprB);
                     this.lastEyeScaleY = exp.eyeScaleY;
@@ -530,6 +632,7 @@ export class CardView {
                     this.lastJoyOpacity = exp.joyOpacity;
                     this.lastJoyScale = exp.joyScale;
                     this.lastCharOverallOpacity = frame.charOpacity;
+                    this.lastRigActiveFlag = rigFlag;
                 }
             }
         }
@@ -557,10 +660,11 @@ export class CardView {
             }
             this.syncHoloUniforms(false);
 
-            if (this.usingHoloShader && Math.abs(frame.charShadowAlpha - this.lastCharShadowAlpha) > 1e-3) {
-                this.tmpFx.set(frame.charShadowAlpha, 0, 0, 0);
+            const targetShadow = fullArt ? 0 : frame.charShadowAlpha;
+            if (this.usingHoloShader && Math.abs(targetShadow - this.lastCharShadowAlpha) > 1e-3) {
+                this.tmpFx.set(targetShadow, 0, 0, 0);
                 this.frontMat.setProperty('fxParams', this.tmpFx);
-                this.lastCharShadowAlpha = frame.charShadowAlpha;
+                this.lastCharShadowAlpha = targetShadow;
             }
         }
 
@@ -631,8 +735,29 @@ export class CardView {
         return this.charNode.position.z;
     }
 
+    public getBoundTextureStatus(): {
+        frontBaseValid: boolean;
+        frontPlaqueValid: boolean;
+        sideValid: boolean;
+        charBodyValid: boolean;
+        charJoyValid: boolean;
+        charNodeActive: boolean;
+        rigActive: boolean;
+        fullArt: boolean;
+    } {
+        return {
+            frontBaseValid: Boolean(this.frontBaseTex && this.frontBaseTex.isValid),
+            frontPlaqueValid: this.frontPlaqueTex ? Boolean(this.frontPlaqueTex.isValid) : true,
+            sideValid: Boolean(this.sideTex && this.sideTex.isValid),
+            charBodyValid: Boolean(this.charBodyTex && this.charBodyTex.isValid),
+            charJoyValid: this.charJoyTex ? Boolean(this.charJoyTex.isValid) : true,
+            charNodeActive: this.charNode.active,
+            rigActive: isCharacterRigActive(this.card),
+            fullArt: isFullArtCard(this.card),
+        };
+    }
+
     public getResourceStats(): CardResourceStats {
-        // Owned: frontBase (1024x1434), frontPlaque (1024x1434 or 0), charBody (512x512), charJoy (512x512 or 0), side (16x64)
         const texBytes =
             1024 * 1434 * 4 * (this.frontPlaqueTex ? 2 : 1) +
             512 * 512 * 4 * (this.charJoyTex ? 2 : 1) +
@@ -665,11 +790,22 @@ export class CardView {
         this.auraMat?.destroy();
 
         if (this.ownsPrintTextures) {
-            this.frontBaseTex.destroy();
-            this.frontPlaqueTex?.destroy();
-            this.sideTex.destroy();
-            this.charBodyTex.destroy();
-            this.charJoyTex?.destroy();
+            if (this.frontBaseTex.isValid) this.frontBaseTex.destroy();
+            if (this.frontPlaqueTex && this.frontPlaqueTex.isValid) this.frontPlaqueTex.destroy();
+            if (this.sideTex.isValid) this.sideTex.destroy();
+            if (this.charBodyTex.isValid) this.charBodyTex.destroy();
+            if (this.charJoyTex && this.charJoyTex.isValid) this.charJoyTex.destroy();
+        } else {
+            CardPrintBuilder.releasePrintLease(this.frontBaseLease);
+            CardPrintBuilder.releasePrintLease(this.frontPlaqueLease);
+            CardPrintBuilder.releasePrintLease(this.sideLease);
+            CardPrintBuilder.releasePrintLease(this.charBodyLease);
+            CardPrintBuilder.releasePrintLease(this.charJoyLease);
+            this.frontBaseLease = null;
+            this.frontPlaqueLease = null;
+            this.sideLease = null;
+            this.charBodyLease = null;
+            this.charJoyLease = null;
         }
 
         if (this.root.isValid) {
@@ -679,23 +815,28 @@ export class CardView {
 
     private syncCharacterRigUniforms(): void {
         const rig = this.card.character;
-        if (rig.rigged !== false && rig.eyeLeft && rig.eyeRight && rig.mouth) {
-            const ewL = rig.eyeLeft.size * 0.01;
+        const rigActive = isCharacterRigActive(this.card);
+        if (rigActive) {
+            const eyeLeft = rig.eyeLeft!;
+            const eyeRight = rig.eyeRight!;
+            const mouth = rig.mouth!;
+            const ewL = eyeLeft.size * 0.01;
             const ehL = ewL * 1.18;
-            const ewR = rig.eyeRight.size * 0.01;
+            const ewR = eyeRight.size * 0.01;
             const ehR = ewR * 1.18;
-            const mw = rig.mouth.width * 0.01;
+            const mw = mouth.width * 0.01;
             const mh = mw * 0.5;
-            this.tmpEyeLeftRect.set(rig.eyeLeft.x * 0.01, rig.eyeLeft.y * 0.01, ewL, ehL);
-            this.tmpEyeRightRect.set(rig.eyeRight.x * 0.01, rig.eyeRight.y * 0.01, ewR, ehR);
-            this.tmpMouthRect.set(rig.mouth.x * 0.01, rig.mouth.y * 0.01, mw, mh);
+            this.tmpEyeLeftRect.set(eyeLeft.x * 0.01, eyeLeft.y * 0.01, ewL, ehL);
+            this.tmpEyeRightRect.set(eyeRight.x * 0.01, eyeRight.y * 0.01, ewR, ehR);
+            this.tmpMouthRect.set(mouth.x * 0.01, mouth.y * 0.01, mw, mh);
         } else {
             this.tmpEyeLeftRect.set(0, 0, 0, 0);
             this.tmpEyeRightRect.set(0, 0, 0, 0);
             this.tmpMouthRect.set(0, 0, 0, 0);
         }
+        const rigFlag = rigActive ? 1 : 0;
         this.tmpExprA.set(1, 1, 1, 0);
-        this.tmpExprB.set(0.86, 1, rig.rigged !== false ? 1 : 0, 0);
+        this.tmpExprB.set(0.86, 1, rigFlag, 0);
 
         this.charMat.setProperty('eyeLeftRect', this.tmpEyeLeftRect);
         this.charMat.setProperty('eyeRightRect', this.tmpEyeRightRect);
@@ -709,6 +850,7 @@ export class CardView {
         this.lastJoyOpacity = 0;
         this.lastJoyScale = 0.86;
         this.lastCharOverallOpacity = 1;
+        this.lastRigActiveFlag = rigFlag;
     }
 
     private syncHoloUniforms(force: boolean): void {

@@ -7,9 +7,113 @@ import {
     FOIL_VARIANT_LABELS,
     type LinearGradientSpec,
     type RadialGradientSpec,
+    type TiledLinearGradientSpec,
     hexToRgb01,
+    isCharacterRigActive,
+    isFullArtCard,
+    resolveWindowLayers,
 } from '../../core/card/CardData';
 import { HOLO_REFERENCE_CARD_WIDTH_PX } from '../../core/card/CardHoloData';
+import { CardTextureCache, type CardTextureCacheStats } from '../../core/card/CardTextureCache';
+
+const CARD_PRINT_WIDTH = 1024;
+const CARD_PRINT_HEIGHT = 1434;
+const CHAR_PRINT_SIZE = 512;
+const SIDE_PRINT_WIDTH = 16;
+const SIDE_PRINT_HEIGHT = 64;
+
+const BYTES_FRONT_PRINT = CARD_PRINT_WIDTH * CARD_PRINT_HEIGHT * 4;
+const BYTES_CHAR_PRINT = CHAR_PRINT_SIZE * CHAR_PRINT_SIZE * 4;
+const BYTES_SIDE_PRINT = SIDE_PRINT_WIDTH * SIDE_PRINT_HEIGHT * 4;
+
+export type PrintCacheBucket =
+    | 'frontBase'
+    | 'frontPlaque'
+    | 'frontFallback'
+    | 'sideEdge'
+    | 'charBody'
+    | 'charJoy'
+    | 'charComposite';
+
+export interface PrintTextureLease {
+    readonly bucket: PrintCacheBucket;
+    readonly key: string;
+    readonly texture: Texture2D;
+    released: boolean;
+}
+
+export interface PrintCacheSummaryStats {
+    uniqueTextures: number;
+    scopeRefCount: number;
+    softLimit: number;
+    activeRefEntries: number;
+    totalRefCount: number;
+    estimatedBytes: number;
+    peakEntries: number;
+    peakBytes: number;
+    hitCount: number;
+    missCount: number;
+    evictionCount: number;
+    deferredDisposalCount: number;
+    byBucket: Record<PrintCacheBucket, CardTextureCacheStats>;
+}
+
+const runtimeTextureIds = new WeakMap<Texture2D, number>();
+let nextRuntimeTextureId = 1;
+
+function getTextureRuntimeId(tex: Texture2D | null | undefined): number {
+    if (!tex) return 0;
+    let id = runtimeTextureIds.get(tex);
+    if (id === undefined) {
+        id = nextRuntimeTextureId++;
+        runtimeTextureIds.set(tex, id);
+    }
+    return id;
+}
+
+function fnv1aHex(input: string): string {
+    let hash = 2166136261;
+    for (let i = 0; i < input.length; i++) {
+        hash ^= input.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    return (hash >>> 0).toString(16);
+}
+
+function computeCardFrontConfigHash(card: CardDefinition): string {
+    const parts = [
+        card.serial,
+        card.name,
+        card.tag,
+        card.trait,
+        card.rarity,
+        card.edgeColor,
+        card.textColor,
+        card.frameBg,
+        card.plaqueBg,
+        card.windowBg,
+        card.hasGoldInnerFrame ? '1' : '0',
+        card.fullArtImage ?? '',
+        card.fullArtResourcePath ?? '',
+        String(card.windowLayers?.length ?? 0),
+    ];
+    return fnv1aHex(parts.join('|'));
+}
+
+function computeCardRigSignature(card: CardDefinition): string {
+    const r = card.character;
+    if (!isCharacterRigActive(card)) {
+        return `unrigged:${r.image}:${r.resourcePath}`;
+    }
+    return [
+        'rigged',
+        r.image,
+        r.resourcePath,
+        `${r.eyeLeft!.x},${r.eyeLeft!.y},${r.eyeLeft!.size}`,
+        `${r.eyeRight!.x},${r.eyeRight!.y},${r.eyeRight!.size}`,
+        `${r.mouth!.x},${r.mouth!.y},${r.mouth!.width}`,
+    ].join('|');
+}
 
 function createCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
     const canvas = document.createElement('canvas');
@@ -112,6 +216,35 @@ function fillEllipticalRadialGradient(
     ctx.restore();
 }
 
+function drawTiledLinearPattern(
+    ctx: CanvasRenderingContext2D,
+    winX: number,
+    winY: number,
+    winW: number,
+    winH: number,
+    tile: TiledLinearGradientSpec,
+    pxScale: number,
+): void {
+    const tileW = Math.max(8, Math.round(tile.tileWidthRefPx * pxScale));
+    const tileH = Math.max(8, Math.round(tile.tileHeightRefPx * pxScale));
+    const [tileCanvas, tileCtx] = createCanvas(tileW, tileH);
+    tileCtx.clearRect(0, 0, tileW, tileH);
+    tileCtx.fillStyle = createCssLinearGradient(tileCtx, 0, 0, tileW, tileH, tile.gradient);
+    tileCtx.fillRect(0, 0, tileW, tileH);
+
+    const pat = ctx.createPattern(tileCanvas, 'repeat');
+    if (!pat) return;
+
+    const ox = ((tile.offsetXRefPx * pxScale) % tileW + tileW) % tileW;
+    const oy = ((tile.offsetYRefPx * pxScale) % tileH + tileH) % tileH;
+
+    ctx.save();
+    ctx.translate(winX + ox, winY + oy);
+    ctx.fillStyle = pat;
+    ctx.fillRect(-ox, -oy, winW, winH);
+    ctx.restore();
+}
+
 function drawSpacedText(
     ctx: CanvasRenderingContext2D,
     text: string,
@@ -137,6 +270,26 @@ function drawSpacedText(
         ctx.fillText(chars[i], cursorX, y);
         cursorX += widths[i] + letterSpacing;
     }
+}
+
+function getDrawableSize(src: unknown): { width: number; height: number } | null {
+    if (!src) return null;
+    if (typeof HTMLImageElement !== 'undefined' && src instanceof HTMLImageElement) {
+        return src.naturalWidth > 0 && src.naturalHeight > 0
+            ? { width: src.naturalWidth, height: src.naturalHeight }
+            : null;
+    }
+    if (
+        (typeof HTMLCanvasElement !== 'undefined' && src instanceof HTMLCanvasElement) ||
+        (typeof ImageBitmap !== 'undefined' && src instanceof ImageBitmap)
+    ) {
+        return src.width > 0 && src.height > 0 ? { width: src.width, height: src.height } : null;
+    }
+    const rec = src as { width?: number; height?: number; _data?: Uint8Array; data?: Uint8Array };
+    if ((rec._data || rec.data) && rec.width && rec.height) {
+        return { width: rec.width, height: rec.height };
+    }
+    return null;
 }
 
 function drawImageSourceToCanvas(
@@ -167,6 +320,22 @@ function drawImageSourceToCanvas(
         return true;
     }
     return false;
+}
+
+function drawImageCoverToCanvas(
+    ctx: CanvasRenderingContext2D,
+    src: unknown,
+    targetW: number,
+    targetH: number,
+): boolean {
+    const dim = getDrawableSize(src);
+    if (!dim) return false;
+    const scale = Math.max(targetW / dim.width, targetH / dim.height);
+    const dw = dim.width * scale;
+    const dh = dim.height * scale;
+    const dx = (targetW - dw) * 0.5;
+    const dy = (targetH - dh) * 0.5;
+    return drawImageSourceToCanvas(ctx, src, dx, dy, dw, dh);
 }
 
 /** Deterministic periodic value noise hash on integer lattice `[0, period)`. */
@@ -244,16 +413,18 @@ function drawBaseFrameAndWindow(
     drawRoundedRectPath(ctx, winX, winY, winW, winH, winR);
     ctx.clip();
 
-    ctx.fillStyle = createCssLinearGradient(ctx, winX, winY, winW, winH, card.windowLinearGradient);
-    ctx.fillRect(winX, winY, winW, winH);
-    for (const radLayer of card.windowRadialLayers) {
-        fillEllipticalRadialGradient(ctx, winX, winY, winW, winH, radLayer);
-    }
-
-    // Repeating starfield textures (Orbit twin stars / Astral gold stars)
-    if (card.windowStarPatterns && card.windowStarPatterns.length > 0) {
-        const pxScale = w / HOLO_REFERENCE_CARD_WIDTH_PX;
-        for (const star of card.windowStarPatterns) {
+    const pxScale = w / HOLO_REFERENCE_CARD_WIDTH_PX;
+    const layers = resolveWindowLayers(card);
+    for (const layer of layers) {
+        if (layer.kind === 'linear') {
+            ctx.fillStyle = createCssLinearGradient(ctx, winX, winY, winW, winH, layer.gradient);
+            ctx.fillRect(winX, winY, winW, winH);
+        } else if (layer.kind === 'radial') {
+            fillEllipticalRadialGradient(ctx, winX, winY, winW, winH, layer.gradient);
+        } else if (layer.kind === 'tiled-linear') {
+            drawTiledLinearPattern(ctx, winX, winY, winW, winH, layer.tile, pxScale);
+        } else if (layer.kind === 'starfield') {
+            const star = layer.pattern;
             const tile = Math.max(8, Math.round(star.tileSizeRefPx * pxScale));
             const [tileCanvas, tileCtx] = createCanvas(tile, tile);
             const cx = ((star.offsetXRefPx * pxScale) % tile + tile) % tile;
@@ -316,6 +487,74 @@ function drawBaseFrameAndWindow(
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.44)';
     ctx.lineWidth = Math.max(2, w * 0.003);
     ctx.stroke();
+    ctx.restore();
+}
+
+function drawFullArtCover(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    card: CardDefinition,
+    fullArtTexture?: Texture2D | null,
+): void {
+    ctx.save();
+    drawRoundedRectPath(ctx, 0, 0, w, h, w * 0.052);
+    ctx.clip();
+
+    const imgData = (fullArtTexture?.image as unknown as { data?: unknown })?.data ?? fullArtTexture?.image;
+    const drew = fullArtTexture && fullArtTexture.isValid && drawImageCoverToCanvas(ctx, imgData, w, h);
+    if (!drew) {
+        // Controlled non-Mochi error placeholder when full-art asset failed to load or is missing
+        ctx.fillStyle = '#1b1322';
+        ctx.fillRect(0, 0, w, h);
+        ctx.strokeStyle = 'rgba(255, 92, 124, 0.55)';
+        ctx.lineWidth = 6;
+        ctx.strokeRect(24, 24, w - 48, h - 48);
+        ctx.fillStyle = '#ffd0d8';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = '700 42px system-ui, sans-serif';
+        ctx.fillText('MISSING FULL ART', w * 0.5, h * 0.46);
+        ctx.font = '600 28px system-ui, sans-serif';
+        ctx.fillText(`${card.serial} · ${card.id}`, w * 0.5, h * 0.52);
+    }
+
+    ctx.restore();
+}
+
+function drawFoilStampOnly(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    variant: CardFoilVariant,
+): void {
+    // Foil Stamp (`styles.css:1386-1399`: right 9%, top 7.2%, above clearcoat)
+    if (variant === 'none') return;
+    const label = FOIL_VARIANT_LABELS[variant];
+    const stampFont = Math.round(w * 0.0305);
+    ctx.save();
+    ctx.font = `700 ${stampFont}px "Microsoft YaHei", "PingFang SC", system-ui, sans-serif`;
+    const padStH = w * 0.025;
+    const padStV = w * 0.013;
+    const sSpacing = stampFont * 0.06;
+    const textW =
+        Array.from(label).reduce((acc, ch) => acc + ctx.measureText(ch).width, 0) +
+        sSpacing * Math.max(0, label.length - 1);
+    const sw = textW + padStH * 2;
+    const sh = stampFont + padStV * 2;
+    const sx = w * (1 - 0.09) - sw;
+    const sy = h * 0.072;
+
+    drawRoundedRectPath(ctx, sx, sy, sw, sh, sh * 0.5);
+    ctx.fillStyle = 'rgba(14, 16, 28, 0.84)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 232, 168, 0.55)';
+    ctx.lineWidth = Math.max(2, w * 0.0025);
+    ctx.stroke();
+
+    ctx.fillStyle = '#fff3c4';
+    ctx.textBaseline = 'middle';
+    drawSpacedText(ctx, label, sx + padStH, sy + sh * 0.52, sSpacing, 'left');
     ctx.restore();
 }
 
@@ -434,39 +673,22 @@ function drawPlaqueAndStamp(
     ctx.fillText(card.rarityMark, gemX, footTextY);
     ctx.restore();
 
-    // Foil Stamp (`styles.css:1386-1399`: right 9%, top 7.2%, above clearcoat)
-    if (variant !== 'none') {
-        const label = FOIL_VARIANT_LABELS[variant];
-        const stampFont = Math.round(w * 0.0305);
-        ctx.save();
-        ctx.font = `700 ${stampFont}px "Microsoft YaHei", "PingFang SC", system-ui, sans-serif`;
-        const padStH = w * 0.025;
-        const padStV = w * 0.013;
-        const sSpacing = stampFont * 0.06;
-        const textW =
-            Array.from(label).reduce((acc, ch) => acc + ctx.measureText(ch).width, 0) +
-            sSpacing * Math.max(0, label.length - 1);
-        const sw = textW + padStH * 2;
-        const sh = stampFont + padStV * 2;
-        const sx = w * (1 - 0.09) - sw;
-        const sy = h * 0.072;
+    drawFoilStampOnly(ctx, w, h, variant);
+}
 
-        drawRoundedRectPath(ctx, sx, sy, sw, sh, sh * 0.5);
-        ctx.fillStyle = 'rgba(14, 16, 28, 0.84)';
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(255, 232, 168, 0.55)';
-        ctx.lineWidth = Math.max(2, w * 0.0025);
-        ctx.stroke();
-
-        ctx.fillStyle = '#fff3c4';
-        ctx.textBaseline = 'middle';
-        drawSpacedText(ctx, label, sx + padStH, sy + sh * 0.52, sSpacing, 'left');
-        ctx.restore();
+function disposeGeneratedTexture(tex: Texture2D): void {
+    if (tex && tex.isValid) {
+        tex.destroy();
     }
 }
 
+function isTextureValid(tex: Texture2D): boolean {
+    return Boolean(tex && tex.isValid);
+}
+
 /**
- * Generates layered Canvas 2D textures for cards plus cached shared back & glitter textures.
+ * Generates layered Canvas 2D textures for cards plus reference-counted LRU caches
+ * and shared back / glitter / expression / missing-placeholder textures.
  */
 export class CardPrintBuilder {
     private static sharedScopeRefCount = 0;
@@ -476,16 +698,28 @@ export class CardPrintBuilder {
     private static sharedGlitterTex: Texture2D | null = null;
     private static sharedEyeTex: Texture2D | null = null;
     private static sharedMouthTex: Texture2D | null = null;
+    private static sharedMissingPlaceholderTex: Texture2D | null = null;
 
-    // Bounded shared card-print texture caches (immutable once baked; keyed by card/variant)
-    private static readonly MAX_PRINT_CACHE_ENTRIES = 48;
-    private static readonly cachedFrontBase = new Map<string, Texture2D>();
-    private static readonly cachedFrontPlaque = new Map<string, Texture2D>();
-    private static readonly cachedFrontFallback = new Map<string, Texture2D>();
-    private static readonly cachedSideEdge = new Map<string, Texture2D>();
-    private static readonly cachedCharBody = new Map<string, Texture2D>();
-    private static readonly cachedCharJoy = new Map<string, Texture2D>();
-    private static readonly cachedCharComposite = new Map<string, Texture2D>();
+    public static readonly DEFAULT_MAX_PRINT_CACHE_ENTRIES = 48;
+    private static printCacheSoftLimit = CardPrintBuilder.DEFAULT_MAX_PRINT_CACHE_ENTRIES;
+
+    private static createBucketCache(): CardTextureCache<Texture2D> {
+        return new CardTextureCache<Texture2D>({
+            maxEntries: CardPrintBuilder.printCacheSoftLimit,
+            isValid: isTextureValid,
+            onDispose: disposeGeneratedTexture,
+        });
+    }
+
+    private static readonly caches: Record<PrintCacheBucket, CardTextureCache<Texture2D>> = {
+        frontBase: CardPrintBuilder.createBucketCache(),
+        frontPlaque: CardPrintBuilder.createBucketCache(),
+        frontFallback: CardPrintBuilder.createBucketCache(),
+        sideEdge: CardPrintBuilder.createBucketCache(),
+        charBody: CardPrintBuilder.createBucketCache(),
+        charJoy: CardPrintBuilder.createBucketCache(),
+        charComposite: CardPrintBuilder.createBucketCache(),
+    };
 
     /** Acquires one owner reference on shared card textures (`PackOpeningController` / `CardPrototypeController`). */
     public static acquireSharedScope(): void {
@@ -506,100 +740,257 @@ export class CardPrintBuilder {
         return this.sharedScopeRefCount;
     }
 
-    private static getOrBuildCached(
-        cache: Map<string, Texture2D>,
+    public static setPrintCacheSoftLimit(maxEntries: number): number {
+        this.printCacheSoftLimit = Math.max(1, Math.floor(maxEntries));
+        let evicted = 0;
+        for (const bucket of Object.keys(this.caches) as PrintCacheBucket[]) {
+            evicted += this.caches[bucket].setMaxEntries(this.printCacheSoftLimit);
+        }
+        return evicted;
+    }
+
+    public static getPrintCacheSoftLimit(): number {
+        return this.printCacheSoftLimit;
+    }
+
+    public static invalidateCardCaches(cardId: string): number {
+        const prefix = `${cardId}:`;
+        let count = 0;
+        for (const bucket of Object.keys(this.caches) as PrintCacheBucket[]) {
+            count += this.caches[bucket].invalidateWhere((k) => k === cardId || k.startsWith(prefix));
+        }
+        return count;
+    }
+
+    private static acquireFromBucket(
+        bucket: PrintCacheBucket,
         key: string,
+        estimatedBytes: number,
         builder: () => Texture2D,
-    ): Texture2D {
-        const existing = cache.get(key);
-        if (existing && existing.isValid) {
-            return existing;
-        }
-        if (existing) {
-            cache.delete(key);
-        }
-        const tex = builder();
-        if (cache.size >= this.MAX_PRINT_CACHE_ENTRIES) {
-            const oldestKey = cache.keys().next().value;
-            if (oldestKey !== undefined) {
-                const evicted = cache.get(oldestKey);
-                cache.delete(oldestKey);
-                if (evicted && evicted.isValid) {
-                    evicted.destroy();
-                }
-            }
-        }
-        cache.set(key, tex);
-        return tex;
+    ): PrintTextureLease {
+        const res = this.caches[bucket].acquire(key, estimatedBytes, builder);
+        return {
+            bucket,
+            key: res.key,
+            texture: res.value,
+            released: false,
+        };
     }
 
-    public static getCachedFrontBaseTexture(card: CardDefinition): Texture2D {
-        return this.getOrBuildCached(this.cachedFrontBase, card.id, () => this.buildFrontBaseTexture(card));
+    public static releasePrintLease(lease: PrintTextureLease | null | undefined): boolean {
+        if (!lease || lease.released) return false;
+        lease.released = true;
+        return this.caches[lease.bucket].release(lease.key, lease.texture);
     }
 
-    public static getCachedPlaqueTexture(card: CardDefinition, variant: CardFoilVariant): Texture2D {
-        return this.getOrBuildCached(
-            this.cachedFrontPlaque,
-            `${card.id}:${variant}`,
-            () => this.buildFrontPlaqueTexture(card, variant),
+    public static acquireCachedFrontBase(
+        card: CardDefinition,
+        fullArtTexture?: Texture2D | null,
+    ): PrintTextureLease {
+        const fullArt = isFullArtCard(card);
+        const srcId = fullArt ? getTextureRuntimeId(fullArtTexture) : 0;
+        const cfgHash = computeCardFrontConfigHash(card);
+        const key = `${card.id}:fa=${fullArt ? 1 : 0}:src=${srcId}:cfg=${cfgHash}`;
+        return this.acquireFromBucket('frontBase', key, BYTES_FRONT_PRINT, () =>
+            this.buildFrontBaseTexture(card, undefined, fullArtTexture),
         );
     }
 
-    public static getCachedCompositeFrontFallbackTexture(card: CardDefinition, variant: CardFoilVariant): Texture2D {
-        return this.getOrBuildCached(
-            this.cachedFrontFallback,
-            `${card.id}:${variant}`,
-            () => this.buildCompositeFrontFallbackTexture(card, variant),
+    public static acquireCachedPlaque(
+        card: CardDefinition,
+        variant: CardFoilVariant,
+    ): PrintTextureLease {
+        const fullArt = isFullArtCard(card);
+        const cfgHash = computeCardFrontConfigHash(card);
+        const key = `${card.id}:${variant}:fa=${fullArt ? 1 : 0}:cfg=${cfgHash}`;
+        return this.acquireFromBucket('frontPlaque', key, BYTES_FRONT_PRINT, () =>
+            this.buildFrontPlaqueTexture(card, variant),
         );
     }
 
-    public static getCachedSideTexture(edgeHex: string): Texture2D {
-        return this.getOrBuildCached(
-            this.cachedSideEdge,
-            edgeHex.toLowerCase(),
-            () => this.buildSideEdgeTexture(edgeHex),
+    public static acquireCachedCompositeFrontFallback(
+        card: CardDefinition,
+        variant: CardFoilVariant,
+        fullArtTexture?: Texture2D | null,
+    ): PrintTextureLease {
+        const fullArt = isFullArtCard(card);
+        const srcId = fullArt ? getTextureRuntimeId(fullArtTexture) : 0;
+        const cfgHash = computeCardFrontConfigHash(card);
+        const key = `${card.id}:${variant}:fa=${fullArt ? 1 : 0}:src=${srcId}:cfg=${cfgHash}`;
+        return this.acquireFromBucket('frontFallback', key, BYTES_FRONT_PRINT, () =>
+            this.buildCompositeFrontFallbackTexture(card, variant, undefined, fullArtTexture),
         );
     }
 
-    public static getCachedCharBodyTexture(card: CardDefinition, bodyTexture: Texture2D): Texture2D {
-        const texKey = bodyTexture.uuid || bodyTexture.name || card.character.resourcePath;
-        return this.getOrBuildCached(
-            this.cachedCharBody,
-            `${card.id}:${texKey}`,
-            () => this.buildCharacterBodyTexture(bodyTexture),
+    public static acquireCachedSide(edgeHex: string): PrintTextureLease {
+        const key = edgeHex.toLowerCase();
+        return this.acquireFromBucket('sideEdge', key, BYTES_SIDE_PRINT, () =>
+            this.buildSideEdgeTexture(edgeHex),
         );
     }
 
-    public static getCachedCharJoyTexture(card: CardDefinition): Texture2D {
-        return this.getOrBuildCached(
-            this.cachedCharJoy,
-            card.id,
-            () => this.buildCharacterJoyTexture(card),
+    public static acquireCachedCharBody(card: CardDefinition, bodyTexture: Texture2D): PrintTextureLease {
+        const texId = getTextureRuntimeId(bodyTexture);
+        const key = `${card.id}:tex=${texId}:${card.character.resourcePath}`;
+        return this.acquireFromBucket('charBody', key, BYTES_CHAR_PRINT, () =>
+            this.buildCharacterBodyTexture(bodyTexture),
         );
     }
 
-    public static getCachedCompositeCharacterTexture(card: CardDefinition, bodyTexture: Texture2D): Texture2D {
-        const texKey = bodyTexture.uuid || bodyTexture.name || card.character.resourcePath;
-        return this.getOrBuildCached(
-            this.cachedCharComposite,
-            `${card.id}:${texKey}`,
-            () => this.buildCharacterTexture(card, bodyTexture),
+    public static acquireCachedCharJoy(card: CardDefinition): PrintTextureLease {
+        const rigSig = computeCardRigSignature(card);
+        const key = `${card.id}:${fnv1aHex(rigSig)}`;
+        return this.acquireFromBucket('charJoy', key, BYTES_CHAR_PRINT, () =>
+            this.buildCharacterJoyTexture(card),
+        );
+    }
+
+    public static acquireCachedCompositeCharacter(
+        card: CardDefinition,
+        bodyTexture: Texture2D,
+    ): PrintTextureLease {
+        const texId = getTextureRuntimeId(bodyTexture);
+        const rigSig = computeCardRigSignature(card);
+        const key = `${card.id}:tex=${texId}:${fnv1aHex(rigSig)}`;
+        return this.acquireFromBucket('charComposite', key, BYTES_CHAR_PRINT, () =>
+            this.buildCharacterTexture(card, bodyTexture),
         );
     }
 
     public static getCachedPrintStats(): { uniqueTextures: number; scopeRefCount: number } {
-        const uniqueTextures =
-            this.cachedFrontBase.size +
-            this.cachedFrontPlaque.size +
-            this.cachedFrontFallback.size +
-            this.cachedSideEdge.size +
-            this.cachedCharBody.size +
-            this.cachedCharJoy.size +
-            this.cachedCharComposite.size;
+        const d = this.getDetailedCacheStats();
+        return {
+            uniqueTextures: d.uniqueTextures,
+            scopeRefCount: d.scopeRefCount,
+        };
+    }
+
+    public static getDetailedCacheStats(): PrintCacheSummaryStats {
+        const byBucket = {} as Record<PrintCacheBucket, CardTextureCacheStats>;
+        let uniqueTextures = 0;
+        let activeRefEntries = 0;
+        let totalRefCount = 0;
+        let estimatedBytes = 0;
+        let peakEntries = 0;
+        let peakBytes = 0;
+        let hitCount = 0;
+        let missCount = 0;
+        let evictionCount = 0;
+        let deferredDisposalCount = 0;
+
+        for (const bucket of Object.keys(this.caches) as PrintCacheBucket[]) {
+            const st = this.caches[bucket].getStats();
+            byBucket[bucket] = st;
+            uniqueTextures += st.entryCount;
+            activeRefEntries += st.activeRefEntries;
+            totalRefCount += st.totalRefCount;
+            estimatedBytes += st.estimatedBytes;
+            peakEntries += st.peakEntries;
+            peakBytes += st.peakBytes;
+            hitCount += st.hitCount;
+            missCount += st.missCount;
+            evictionCount += st.evictionCount;
+            deferredDisposalCount += st.deferredDisposalCount;
+        }
+
         return {
             uniqueTextures,
             scopeRefCount: this.sharedScopeRefCount,
+            softLimit: this.printCacheSoftLimit,
+            activeRefEntries,
+            totalRefCount,
+            estimatedBytes,
+            peakEntries,
+            peakBytes,
+            hitCount,
+            missCount,
+            evictionCount,
+            deferredDisposalCount,
+            byBucket,
         };
+    }
+
+    /** Controlled geometric missing-asset placeholder (never substitutes Mochi on missing texture errors). */
+    public static getSharedMissingPlaceholderTexture(): Texture2D {
+        if (this.sharedMissingPlaceholderTex && this.sharedMissingPlaceholderTex.isValid) {
+            return this.sharedMissingPlaceholderTex;
+        }
+        const size = 512;
+        const [canvas, ctx] = createCanvas(size, size);
+        ctx.clearRect(0, 0, size, size);
+
+        ctx.fillStyle = 'rgba(28, 16, 36, 0.92)';
+        drawRoundedRectPath(ctx, 48, 48, size - 96, size - 96, 40);
+        ctx.fill();
+        ctx.strokeStyle = '#ff6b8a';
+        ctx.lineWidth = 10;
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(255, 107, 138, 0.35)';
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.moveTo(84, 84);
+        ctx.lineTo(size - 84, size - 84);
+        ctx.moveTo(size - 84, 84);
+        ctx.lineTo(84, size - 84);
+        ctx.stroke();
+
+        ctx.fillStyle = '#ffe2ea';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = '700 34px system-ui, sans-serif';
+        ctx.fillText('MISSING ASSET', size * 0.5, size * 0.5);
+
+        this.sharedMissingPlaceholderTex = canvasToTexture(canvas);
+        return this.sharedMissingPlaceholderTex;
+    }
+
+    /**
+     * Generates a self-made geometric test texture (zero commercial/external media) for verifying
+     * `fullArtImage` cover rendering and round-trip restoration in tests/previewers.
+     */
+    public static createTestFullArtGeometricTexture(): Texture2D {
+        const w = 1024;
+        const h = 1434;
+        const [canvas, ctx] = createCanvas(w, h);
+        const bg = ctx.createLinearGradient(0, 0, w, h);
+        bg.addColorStop(0.0, '#12183a');
+        bg.addColorStop(0.5, '#2b2068');
+        bg.addColorStop(1.0, '#0b3b4e');
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, w, h);
+
+        // Geometric prism rings & diamond emblem
+        ctx.save();
+        ctx.translate(w * 0.5, h * 0.44);
+        for (let i = 0; i < 6; i++) {
+            ctx.rotate(Math.PI / 6);
+            ctx.strokeStyle = i % 2 === 0 ? 'rgba(120, 240, 255, 0.45)' : 'rgba(255, 204, 120, 0.45)';
+            ctx.lineWidth = 8;
+            ctx.strokeRect(-230, -230, 460, 460);
+        }
+        ctx.beginPath();
+        ctx.moveTo(0, -180);
+        ctx.lineTo(140, 0);
+        ctx.lineTo(0, 180);
+        ctx.lineTo(-140, 0);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+        ctx.fill();
+        ctx.strokeStyle = '#fff5cf';
+        ctx.lineWidth = 10;
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+        ctx.textAlign = 'center';
+        ctx.font = '800 54px system-ui, sans-serif';
+        ctx.fillText('FULL-ART TEST', w * 0.5, h * 0.82);
+        ctx.font = '600 28px system-ui, sans-serif';
+        ctx.fillStyle = 'rgba(180, 236, 255, 0.86)';
+        ctx.fillText('PROCEDURAL GEOMETRIC COVER', w * 0.5, h * 0.865);
+
+        return canvasToTexture(canvas);
     }
 
     /** Shared cached 1024x1434 collector card back (`styles.css:1103-1175`). */
@@ -740,6 +1131,7 @@ export class CardPrintBuilder {
             this.sharedGlitterTex,
             this.sharedEyeTex,
             this.sharedMouthTex,
+            this.sharedMissingPlaceholderTex,
         ];
         for (const tex of list) {
             if (tex && tex.isValid) {
@@ -752,23 +1144,10 @@ export class CardPrintBuilder {
         this.sharedGlitterTex = null;
         this.sharedEyeTex = null;
         this.sharedMouthTex = null;
+        this.sharedMissingPlaceholderTex = null;
 
-        const maps = [
-            this.cachedFrontBase,
-            this.cachedFrontPlaque,
-            this.cachedFrontFallback,
-            this.cachedSideEdge,
-            this.cachedCharBody,
-            this.cachedCharJoy,
-            this.cachedCharComposite,
-        ];
-        for (const map of maps) {
-            map.forEach((tex) => {
-                if (tex && tex.isValid) {
-                    tex.destroy();
-                }
-            });
-            map.clear();
+        for (const bucket of Object.keys(this.caches) as PrintCacheBucket[]) {
+            this.caches[bucket].clearAll();
         }
     }
 
@@ -807,27 +1186,39 @@ export class CardPrintBuilder {
         return this.sharedGlitterTex;
     }
 
-    /** Layer A (`1024x1434`): frame, bevel, starfield art window, vignette & floor shadow (no plaque). */
-    public static buildFrontBaseTexture(card: CardDefinition, existing?: Texture2D): Texture2D {
-        const w = 1024;
-        const h = 1434;
+    /** Layer A (`1024x1434`): frame, bevel, starfield/matrix art window, vignette — or full-art cover. */
+    public static buildFrontBaseTexture(
+        card: CardDefinition,
+        existing?: Texture2D,
+        fullArtTexture?: Texture2D | null,
+    ): Texture2D {
+        const w = CARD_PRINT_WIDTH;
+        const h = CARD_PRINT_HEIGHT;
         const [canvas, ctx] = createCanvas(w, h);
         ctx.clearRect(0, 0, w, h);
-        drawBaseFrameAndWindow(ctx, w, h, card);
+        if (isFullArtCard(card)) {
+            drawFullArtCover(ctx, w, h, card, fullArtTexture);
+        } else {
+            drawBaseFrameAndWindow(ctx, w, h, card);
+        }
         return canvasToTexture(canvas, existing);
     }
 
-    /** Layer B (`1024x1434` transparent): semi-opaque matte plaque, opaque typography & optional foil stamp. */
+    /** Layer B (`1024x1434` transparent): semi-opaque matte plaque + foil stamp (stamp only on full-art). */
     public static buildFrontPlaqueTexture(
         card: CardDefinition,
         variant: CardFoilVariant,
         existing?: Texture2D,
     ): Texture2D {
-        const w = 1024;
-        const h = 1434;
+        const w = CARD_PRINT_WIDTH;
+        const h = CARD_PRINT_HEIGHT;
         const [canvas, ctx] = createCanvas(w, h);
         ctx.clearRect(0, 0, w, h);
-        drawPlaqueAndStamp(ctx, w, h, card, variant);
+        if (isFullArtCard(card)) {
+            drawFoilStampOnly(ctx, w, h, variant);
+        } else {
+            drawPlaqueAndStamp(ctx, w, h, card, variant);
+        }
         return canvasToTexture(canvas, existing);
     }
 
@@ -836,11 +1227,18 @@ export class CardPrintBuilder {
         card: CardDefinition,
         variant: CardFoilVariant,
         existing?: Texture2D,
+        fullArtTexture?: Texture2D | null,
     ): Texture2D {
-        const w = 1024;
-        const h = 1434;
+        const w = CARD_PRINT_WIDTH;
+        const h = CARD_PRINT_HEIGHT;
         const [canvas, ctx] = createCanvas(w, h);
         ctx.clearRect(0, 0, w, h);
+        if (isFullArtCard(card)) {
+            drawFullArtCover(ctx, w, h, card, fullArtTexture);
+            drawFoilStampOnly(ctx, w, h, variant);
+            return canvasToTexture(canvas, existing);
+        }
+
         drawBaseFrameAndWindow(ctx, w, h, card);
 
         const winX = w * 0.064;
@@ -874,8 +1272,8 @@ export class CardPrintBuilder {
     }
 
     public static buildBackTexture(existing?: Texture2D, includeCrest = true): Texture2D {
-        const w = 1024;
-        const h = 1434;
+        const w = CARD_PRINT_WIDTH;
+        const h = CARD_PRINT_HEIGHT;
         const [canvas, ctx] = createCanvas(w, h);
         ctx.clearRect(0, 0, w, h);
 
@@ -988,7 +1386,6 @@ export class CardPrintBuilder {
         ctx.restore();
 
         if (includeCrest) {
-            // Central crest (`styles.css:1129-1155`) with static rainbow soft-light sheen
             const crestX = w * 0.5;
             const crestY = h * 0.472;
             const crestR = w * 0.12;
@@ -1011,7 +1408,6 @@ export class CardPrintBuilder {
             ctx.arc(crestX, crestY, crestR, 0, Math.PI * 2);
             ctx.fill();
 
-            // Subtle rainbow crest accent (`styles.css:1142-1143`)
             ctx.save();
             ctx.beginPath();
             ctx.arc(crestX, crestY, crestR, 0, Math.PI * 2);
@@ -1066,7 +1462,7 @@ export class CardPrintBuilder {
         bodyTexture: Texture2D,
         existing?: Texture2D,
     ): Texture2D {
-        const size = 512;
+        const size = CHAR_PRINT_SIZE;
         const [canvas, ctx] = createCanvas(size, size);
         ctx.clearRect(0, 0, size, size);
 
@@ -1074,7 +1470,7 @@ export class CardPrintBuilder {
         ctx.shadowColor = 'rgba(0, 0, 0, 0.38)';
         ctx.shadowBlur = size * 0.032;
         ctx.shadowOffsetY = size * 0.018;
-        const imgData = (bodyTexture.image as unknown as { data?: unknown })?.data ?? bodyTexture.image;
+        const imgData = (bodyTexture?.image as unknown as { data?: unknown })?.data ?? bodyTexture?.image;
         drawImageSourceToCanvas(ctx, imgData, 0, 0, size, size);
         ctx.restore();
 
@@ -1086,20 +1482,23 @@ export class CardPrintBuilder {
         card: CardDefinition,
         existing?: Texture2D,
     ): Texture2D {
-        const size = 512;
+        const size = CHAR_PRINT_SIZE;
         const [canvas, ctx] = createCanvas(size, size);
         ctx.clearRect(0, 0, size, size);
 
-        const rig = card.character;
-        if (rig.rigged && rig.eyeLeft && rig.eyeRight && rig.mouth) {
+        if (isCharacterRigActive(card)) {
+            const rig = card.character;
+            const eyeLeft = rig.eyeLeft!;
+            const eyeRight = rig.eyeRight!;
+            const mouth = rig.mouth!;
             const s = size / 100;
-            const lx = rig.eyeLeft.x + rig.eyeLeft.size * 0.5;
-            const ly = rig.eyeLeft.y + rig.eyeLeft.size * 0.55;
-            const rx = rig.eyeRight.x + rig.eyeRight.size * 0.5;
-            const ry = rig.eyeRight.y + rig.eyeRight.size * 0.55;
-            const mx = rig.mouth.x + rig.mouth.width * 0.5;
-            const my = rig.mouth.y + 1.5;
-            const r = rig.eyeLeft.size * 0.48;
+            const lx = eyeLeft.x + eyeLeft.size * 0.5;
+            const ly = eyeLeft.y + eyeLeft.size * 0.55;
+            const rx = eyeRight.x + eyeRight.size * 0.5;
+            const ry = eyeRight.y + eyeRight.size * 0.55;
+            const mx = mouth.x + mouth.width * 0.5;
+            const my = mouth.y + 1.5;
+            const r = eyeLeft.size * 0.48;
 
             ctx.save();
             ctx.scale(s, s);
@@ -1149,7 +1548,7 @@ export class CardPrintBuilder {
         bodyTexture: Texture2D,
         existing?: Texture2D,
     ): Texture2D {
-        const size = 512;
+        const size = CHAR_PRINT_SIZE;
         const [canvas, ctx] = createCanvas(size, size);
         ctx.clearRect(0, 0, size, size);
 
@@ -1157,13 +1556,16 @@ export class CardPrintBuilder {
         ctx.shadowColor = 'rgba(0, 0, 0, 0.38)';
         ctx.shadowBlur = size * 0.032;
         ctx.shadowOffsetY = size * 0.018;
-        const imgData = (bodyTexture.image as unknown as { data?: unknown })?.data ?? bodyTexture.image;
+        const imgData = (bodyTexture?.image as unknown as { data?: unknown })?.data ?? bodyTexture?.image;
         drawImageSourceToCanvas(ctx, imgData, 0, 0, size, size);
         ctx.restore();
 
-        const rig = card.character;
-        if (rig.rigged && rig.eyeLeft && rig.eyeRight && rig.mouth) {
-            for (const eye of [rig.eyeLeft, rig.eyeRight]) {
+        if (isCharacterRigActive(card)) {
+            const rig = card.character;
+            const eyeLeft = rig.eyeLeft!;
+            const eyeRight = rig.eyeRight!;
+            const mouth = rig.mouth!;
+            for (const eye of [eyeLeft, eyeRight]) {
                 const ex = (eye.x / 100) * size;
                 const ey = (eye.y / 100) * size;
                 const ew = (eye.size / 100) * size;
@@ -1189,9 +1591,9 @@ export class CardPrintBuilder {
                 ctx.restore();
             }
 
-            const mx = (rig.mouth.x / 100) * size;
-            const my = (rig.mouth.y / 100) * size;
-            const mw = (rig.mouth.width / 100) * size;
+            const mx = (mouth.x / 100) * size;
+            const my = (mouth.y / 100) * size;
+            const mw = (mouth.width / 100) * size;
             const mh = mw * 0.5;
             ctx.save();
             ctx.strokeStyle = '#1b1417';
@@ -1208,8 +1610,8 @@ export class CardPrintBuilder {
     }
 
     public static buildSideEdgeTexture(edgeHex: string, existing?: Texture2D): Texture2D {
-        const w = 16;
-        const h = 64;
+        const w = SIDE_PRINT_WIDTH;
+        const h = SIDE_PRINT_HEIGHT;
         const [canvas, ctx] = createCanvas(w, h);
         const [r, g, b] = hexToRgb01(edgeHex).map((c) => Math.round(c * 255));
         const grad = ctx.createLinearGradient(0, 0, 0, h);

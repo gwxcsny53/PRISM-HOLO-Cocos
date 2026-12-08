@@ -1,6 +1,6 @@
 /**
- * Collectible card data contract, rarity metadata, foil variant enum, and 6 representative cards
- * covering all 5 rarities (`common`, `rare`, `holo`, `ultra`, `secret`).
+ * Collectible card data contract, rarity metadata, foil variant enum, and the complete
+ * 12-card catalog covering all 5 rarities (`common`: 4, `rare`: 3, `holo`: 2, `ultra`: 2, `secret`: 1).
  *
  * Strictly ported from `F:\proj\prism-holo-pack\src\cards-config.js:30-346` & `src\main.js:98-101, 1075-1134`.
  * Zero dependency on `cc`, `DOM`, or `window`.
@@ -50,7 +50,7 @@ export interface RadialGradientSpec {
 
 /**
  * Repeating radial star-dot pattern in CSS reference card pixels (`--card-w ≈ 280px`),
- * e.g. Orbit's twin starfields (`32px`, `23px`) and Astral's gold starfield (`24px`).
+ * e.g. Orbit's twin starfields (`32px`, `23px`), Vortex's nebula starfield (`28px`), and Astral's gold starfield (`24px`).
  */
 export interface StarfieldPatternSpec {
     tileSizeRefPx: number;
@@ -60,6 +60,29 @@ export interface StarfieldPatternSpec {
     fadeRadiusRefPx: number;
     color: string;
 }
+
+/**
+ * Repeating tiled linear-gradient pattern in CSS reference card pixels (`--card-w ≈ 280px`),
+ * e.g. Voxel's 135deg 28×28 jade matrix lattice.
+ */
+export interface TiledLinearGradientSpec {
+    tileWidthRefPx: number;
+    tileHeightRefPx: number;
+    offsetXRefPx: number;
+    offsetYRefPx: number;
+    gradient: LinearGradientSpec;
+}
+
+/**
+ * Explicit bottom-to-top art-window layer specification.
+ * Note: CSS `background` lists layers top-to-bottom (first layer is topmost),
+ * whereas `WindowLayerSpec[]` is strictly ordered bottom-to-top for Canvas painting.
+ */
+export type WindowLayerSpec =
+    | { kind: 'linear'; gradient: LinearGradientSpec }
+    | { kind: 'radial'; gradient: RadialGradientSpec }
+    | { kind: 'starfield'; pattern: StarfieldPatternSpec }
+    | { kind: 'tiled-linear'; tile: TiledLinearGradientSpec };
 
 export interface CardEyeSpec {
     x: number;
@@ -101,10 +124,65 @@ export interface CardDefinition {
     windowLinearGradient: LinearGradientSpec;
     windowRadialLayers: readonly RadialGradientSpec[];
     windowStarPatterns?: readonly StarfieldPatternSpec[];
+    /** Optional explicit bottom-to-top window layer stack for cards with tiled or overlay linear layers. */
+    windowLayers?: readonly WindowLayerSpec[];
     /** Secret rare inset gold border (`styles.css:1537-1538`). */
     hasGoldInnerFrame?: boolean;
     character: CardCharacterRig;
+    /** Original relative asset path metadata (e.g. `assets/your-card.png` from `cards-config.js`). */
     fullArtImage?: string;
+    /** Cocos `resources` Texture2D load path (e.g. `textures/custom/demo-fullart/texture`). */
+    fullArtResourcePath?: string;
+}
+
+/** Returns bottom-to-top art-window layers, preserving existing 6-card rendering when `windowLayers` is omitted. */
+export function resolveWindowLayers(card: CardDefinition): readonly WindowLayerSpec[] {
+    if (card.windowLayers && card.windowLayers.length > 0) {
+        return card.windowLayers;
+    }
+    const layers: WindowLayerSpec[] = [{ kind: 'linear', gradient: card.windowLinearGradient }];
+    for (const rad of card.windowRadialLayers) {
+        layers.push({ kind: 'radial', gradient: rad });
+    }
+    if (card.windowStarPatterns) {
+        for (const pat of card.windowStarPatterns) {
+            layers.push({ kind: 'starfield', pattern: pat });
+        }
+    }
+    return layers;
+}
+
+/** Returns true when a card uses full-art cover mode instead of procedural art-window + plaque + character. */
+export function isFullArtCard(card: CardDefinition): boolean {
+    return Boolean(
+        (card.fullArtResourcePath && card.fullArtResourcePath.trim().length > 0) ||
+            (card.fullArtImage && card.fullArtImage.trim().length > 0),
+    );
+}
+
+/**
+ * Resolves the Cocos `resources` Texture2D path for full-art cards.
+ * Keeps original `fullArtImage` metadata distinct from Cocos `fullArtResourcePath`
+ * while providing a deterministic fallback derivation only when `fullArtResourcePath` is omitted.
+ */
+export function resolveFullArtResourcePath(card: CardDefinition): string | null {
+    if (card.fullArtResourcePath && card.fullArtResourcePath.trim().length > 0) {
+        return card.fullArtResourcePath.trim();
+    }
+    if (card.fullArtImage && card.fullArtImage.trim().length > 0) {
+        const clean = card.fullArtImage
+            .trim()
+            .replace(/^assets\//, '')
+            .replace(/\.(png|webp|jpe?g)$/i, '');
+        return clean.endsWith('/texture') ? clean : `textures/${clean}/texture`;
+    }
+    return null;
+}
+
+/** Returns true only when the character has dynamic eye/mouth rigging enabled with valid geometry. */
+export function isCharacterRigActive(card: CardDefinition): boolean {
+    const rig = card.character;
+    return Boolean(rig.rigged !== false && rig.eyeLeft && rig.eyeRight && rig.mouth);
 }
 
 export const CARD_BACK_COPY = {
@@ -196,6 +274,232 @@ export const MOCHI_CARD: CardDefinition = {
     },
 };
 
+/** 002/012 Voxel (Common, jade matrix lattice) — `cards-config.js:73-97` */
+const VOXEL_WINDOW_LINEAR: LinearGradientSpec = {
+    angleDeg: 175,
+    stops: [
+        { offset: 0.0, color: '#1b7a64' },
+        { offset: 0.62, color: '#0d473b' },
+        { offset: 1.0, color: '#06211c' },
+    ],
+};
+const VOXEL_WINDOW_RADIAL: RadialGradientSpec = {
+    centerXRatio: 0.5,
+    centerYRatio: 0.3,
+    radiusXRatio: 0.75,
+    radiusYRatio: 0.6,
+    stops: [
+        { offset: 0.0, color: 'rgba(150, 255, 214, 0.45)' },
+        { offset: 0.68, color: 'rgba(150, 255, 214, 0.0)' },
+    ],
+};
+export const VOXEL_CARD: CardDefinition = {
+    id: 'voxel',
+    name: 'Voxel',
+    tag: 'MATRIX',
+    trait: '晶格构筑 · Jade Tessera',
+    serial: '002/012',
+    rarity: 'common',
+    rarityMark: '◆',
+    rarityLabel: 'COMMON',
+    frameBg: 'linear-gradient(155deg, #d7e4dc 0%, #a9c2b5 48%, #6f8c7e 100%)',
+    plaqueBg: 'linear-gradient(180deg, rgba(244, 250, 246, 0.94), rgba(223, 236, 228, 0.96))',
+    edgeColor: '#5c786a',
+    textColor: '#13221b',
+    windowBg:
+        'radial-gradient(75% 60% at 50% 30%, rgba(150, 255, 214, 0.45) 0%, transparent 68%), ' +
+        'linear-gradient(135deg, rgba(255, 255, 255, 0.08) 25%, transparent 25%, transparent 50%, rgba(255, 255, 255, 0.08) 50%, rgba(255, 255, 255, 0.08) 75%, transparent 75%) 0 0 / 28px 28px, ' +
+        'linear-gradient(175deg, #1b7a64 0%, #0d473b 62%, #06211c 100%)',
+    frameGradient: {
+        angleDeg: 155,
+        stops: [
+            { offset: 0.0, color: '#d7e4dc' },
+            { offset: 0.48, color: '#a9c2b5' },
+            { offset: 1.0, color: '#6f8c7e' },
+        ],
+    },
+    plaqueGradient: {
+        angleDeg: 180,
+        stops: [
+            { offset: 0.0, color: 'rgba(244, 250, 246, 0.94)' },
+            { offset: 1.0, color: 'rgba(223, 236, 228, 0.96)' },
+        ],
+    },
+    windowLinearGradient: VOXEL_WINDOW_LINEAR,
+    windowRadialLayers: [VOXEL_WINDOW_RADIAL],
+    windowLayers: [
+        { kind: 'linear', gradient: VOXEL_WINDOW_LINEAR },
+        {
+            kind: 'tiled-linear',
+            tile: {
+                tileWidthRefPx: 28,
+                tileHeightRefPx: 28,
+                offsetXRefPx: 0,
+                offsetYRefPx: 0,
+                gradient: {
+                    angleDeg: 135,
+                    stops: [
+                        { offset: 0.0, color: 'rgba(255, 255, 255, 0.08)' },
+                        { offset: 0.25, color: 'rgba(255, 255, 255, 0.08)' },
+                        { offset: 0.25, color: 'rgba(255, 255, 255, 0.0)' },
+                        { offset: 0.5, color: 'rgba(255, 255, 255, 0.0)' },
+                        { offset: 0.5, color: 'rgba(255, 255, 255, 0.08)' },
+                        { offset: 0.75, color: 'rgba(255, 255, 255, 0.08)' },
+                        { offset: 0.75, color: 'rgba(255, 255, 255, 0.0)' },
+                        { offset: 1.0, color: 'rgba(255, 255, 255, 0.0)' },
+                    ],
+                },
+            },
+        },
+        { kind: 'radial', gradient: VOXEL_WINDOW_RADIAL },
+    ],
+    character: {
+        resourcePath: 'textures/cards/voxel/texture',
+        image: 'assets/characters/voxel.png',
+        rigged: true,
+        eyeLeft: { x: 40.5, y: 46.5, size: 8.2 },
+        eyeRight: { x: 58.5, y: 45.0, size: 8.2 },
+        mouth: { x: 50.0, y: 54.8, width: 7.6 },
+    },
+};
+
+/** 003/012 Sprout (Common) — `cards-config.js:98-122` */
+export const SPROUT_CARD: CardDefinition = {
+    id: 'sprout',
+    name: 'Sprout',
+    tag: 'FLORA',
+    trait: '晨露新芽 · Canopy Dew',
+    serial: '003/012',
+    rarity: 'common',
+    rarityMark: '◆',
+    rarityLabel: 'COMMON',
+    frameBg: 'linear-gradient(155deg, #dcebd9 0%, #b1cfa9 48%, #76996f 100%)',
+    plaqueBg: 'linear-gradient(180deg, rgba(245, 251, 243, 0.94), rgba(226, 239, 222, 0.96))',
+    edgeColor: '#63855d',
+    textColor: '#142416',
+    windowBg:
+        'radial-gradient(80% 55% at 50% 22%, rgba(226, 255, 189, 0.78) 0%, rgba(114, 214, 134, 0.32) 52%, transparent 78%), ' +
+        'radial-gradient(100% 60% at 50% 100%, #0c331e 0%, transparent 70%), ' +
+        'linear-gradient(175deg, #5ec279 0%, #267847 58%, #0f3b22 100%)',
+    frameGradient: {
+        angleDeg: 155,
+        stops: [
+            { offset: 0.0, color: '#dcebd9' },
+            { offset: 0.48, color: '#b1cfa9' },
+            { offset: 1.0, color: '#76996f' },
+        ],
+    },
+    plaqueGradient: {
+        angleDeg: 180,
+        stops: [
+            { offset: 0.0, color: 'rgba(245, 251, 243, 0.94)' },
+            { offset: 1.0, color: 'rgba(226, 239, 222, 0.96)' },
+        ],
+    },
+    windowLinearGradient: {
+        angleDeg: 175,
+        stops: [
+            { offset: 0.0, color: '#5ec279' },
+            { offset: 0.58, color: '#267847' },
+            { offset: 1.0, color: '#0f3b22' },
+        ],
+    },
+    windowRadialLayers: [
+        {
+            centerXRatio: 0.5,
+            centerYRatio: 1.0,
+            radiusXRatio: 1.0,
+            radiusYRatio: 0.6,
+            stops: [
+                { offset: 0.0, color: 'rgba(12, 51, 30, 1.0)' },
+                { offset: 0.7, color: 'rgba(12, 51, 30, 0.0)' },
+            ],
+        },
+        {
+            centerXRatio: 0.5,
+            centerYRatio: 0.22,
+            radiusXRatio: 0.8,
+            radiusYRatio: 0.55,
+            stops: [
+                { offset: 0.0, color: 'rgba(226, 255, 189, 0.78)' },
+                { offset: 0.52, color: 'rgba(114, 214, 134, 0.32)' },
+                { offset: 0.78, color: 'rgba(114, 214, 134, 0.0)' },
+            ],
+        },
+    ],
+    character: {
+        resourcePath: 'textures/cards/sprout/texture',
+        image: 'assets/characters/sprout.png',
+        rigged: true,
+        eyeLeft: { x: 38.0, y: 52.0, size: 8.0 },
+        eyeRight: { x: 55.0, y: 52.0, size: 8.0 },
+        mouth: { x: 47.0, y: 60.5, width: 7.4 },
+    },
+};
+
+/** 004/012 Nimbus (id: cloudy, Common) — `cards-config.js:123-146` */
+export const NIMBUS_CARD: CardDefinition = {
+    id: 'cloudy',
+    name: 'Nimbus',
+    tag: 'ZEPHYR',
+    trait: '高空流云 · Stratosphere',
+    serial: '004/012',
+    rarity: 'common',
+    rarityMark: '◆',
+    rarityLabel: 'COMMON',
+    frameBg: 'linear-gradient(155deg, #dde7f2 0%, #b3c7de 48%, #7891ad 100%)',
+    plaqueBg: 'linear-gradient(180deg, rgba(245, 249, 254, 0.94), rgba(225, 234, 245, 0.96))',
+    edgeColor: '#647d99',
+    textColor: '#14202e',
+    windowBg:
+        'radial-gradient(90% 60% at 50% 20%, rgba(255, 255, 255, 0.88) 0%, rgba(173, 219, 255, 0.42) 48%, transparent 78%), ' +
+        'linear-gradient(175deg, #6bb5ff 0%, #3778c2 58%, #18365e 100%)',
+    frameGradient: {
+        angleDeg: 155,
+        stops: [
+            { offset: 0.0, color: '#dde7f2' },
+            { offset: 0.48, color: '#b3c7de' },
+            { offset: 1.0, color: '#7891ad' },
+        ],
+    },
+    plaqueGradient: {
+        angleDeg: 180,
+        stops: [
+            { offset: 0.0, color: 'rgba(245, 249, 254, 0.94)' },
+            { offset: 1.0, color: 'rgba(225, 234, 245, 0.96)' },
+        ],
+    },
+    windowLinearGradient: {
+        angleDeg: 175,
+        stops: [
+            { offset: 0.0, color: '#6bb5ff' },
+            { offset: 0.58, color: '#3778c2' },
+            { offset: 1.0, color: '#18365e' },
+        ],
+    },
+    windowRadialLayers: [
+        {
+            centerXRatio: 0.5,
+            centerYRatio: 0.2,
+            radiusXRatio: 0.9,
+            radiusYRatio: 0.6,
+            stops: [
+                { offset: 0.0, color: 'rgba(255, 255, 255, 0.88)' },
+                { offset: 0.48, color: 'rgba(173, 219, 255, 0.42)' },
+                { offset: 0.78, color: 'rgba(173, 219, 255, 0.0)' },
+            ],
+        },
+    ],
+    character: {
+        resourcePath: 'textures/cards/cloudy/texture',
+        image: 'assets/characters/cloudy.png',
+        rigged: true,
+        eyeLeft: { x: 37.5, y: 50.5, size: 7.8 },
+        eyeRight: { x: 54.5, y: 50.5, size: 7.8 },
+        mouth: { x: 46.5, y: 58.5, width: 7.2 },
+    },
+};
+
 /** 005/012 Ember (id: blaze, Rare) — `cards-config.js:147-171` */
 export const EMBER_CARD: CardDefinition = {
     id: 'blaze',
@@ -267,6 +571,161 @@ export const EMBER_CARD: CardDefinition = {
         eyeLeft: { x: 38.5, y: 53.5, size: 7.8 },
         eyeRight: { x: 54.5, y: 53.5, size: 7.8 },
         mouth: { x: 47.0, y: 61.5, width: 7.0 },
+    },
+};
+
+/** 006/012 Tide (id: ripple, Rare) — `cards-config.js:172-196` */
+export const TIDE_CARD: CardDefinition = {
+    id: 'ripple',
+    name: 'Tide',
+    tag: 'ABYSS',
+    trait: '深海潮汐 · Pelagic Pulse',
+    serial: '006/012',
+    rarity: 'rare',
+    rarityMark: '◆◆',
+    rarityLabel: 'RARE',
+    frameBg: 'linear-gradient(155deg, #184459 0%, #0c2533 50%, #06131c 100%)',
+    plaqueBg: 'linear-gradient(180deg, rgba(13, 35, 48, 0.93), rgba(7, 20, 29, 0.96))',
+    edgeColor: '#071722',
+    textColor: '#e8faff',
+    windowBg:
+        'radial-gradient(80% 50% at 50% 18%, rgba(120, 242, 255, 0.68) 0%, rgba(26, 150, 196, 0.36) 48%, transparent 78%), ' +
+        'radial-gradient(65% 55% at 50% 68%, rgba(56, 214, 235, 0.28), transparent 72%), ' +
+        'linear-gradient(175deg, #0d5d7a 0%, #072f45 58%, #03131f 100%)',
+    frameGradient: {
+        angleDeg: 155,
+        stops: [
+            { offset: 0.0, color: '#184459' },
+            { offset: 0.5, color: '#0c2533' },
+            { offset: 1.0, color: '#06131c' },
+        ],
+    },
+    plaqueGradient: {
+        angleDeg: 180,
+        stops: [
+            { offset: 0.0, color: 'rgba(13, 35, 48, 0.93)' },
+            { offset: 1.0, color: 'rgba(7, 20, 29, 0.96)' },
+        ],
+    },
+    windowLinearGradient: {
+        angleDeg: 175,
+        stops: [
+            { offset: 0.0, color: '#0d5d7a' },
+            { offset: 0.58, color: '#072f45' },
+            { offset: 1.0, color: '#03131f' },
+        ],
+    },
+    windowRadialLayers: [
+        {
+            centerXRatio: 0.5,
+            centerYRatio: 0.68,
+            radiusXRatio: 0.65,
+            radiusYRatio: 0.55,
+            stops: [
+                { offset: 0.0, color: 'rgba(56, 214, 235, 0.28)' },
+                { offset: 0.72, color: 'rgba(56, 214, 235, 0.0)' },
+            ],
+        },
+        {
+            centerXRatio: 0.5,
+            centerYRatio: 0.18,
+            radiusXRatio: 0.8,
+            radiusYRatio: 0.5,
+            stops: [
+                { offset: 0.0, color: 'rgba(120, 242, 255, 0.68)' },
+                { offset: 0.48, color: 'rgba(26, 150, 196, 0.36)' },
+                { offset: 0.78, color: 'rgba(26, 150, 196, 0.0)' },
+            ],
+        },
+    ],
+    character: {
+        resourcePath: 'textures/cards/ripple/texture',
+        image: 'assets/characters/ripple.png',
+        rigged: true,
+        eyeLeft: { x: 39.5, y: 47.5, size: 7.4 },
+        eyeRight: { x: 53.5, y: 47.5, size: 7.4 },
+        mouth: { x: 46.8, y: 55.2, width: 6.8 },
+    },
+};
+
+/** 007/012 Facet (id: amethyst, Rare, oblique crystal highlight) — `cards-config.js:197-221` */
+const FACET_WINDOW_LINEAR: LinearGradientSpec = {
+    angleDeg: 175,
+    stops: [
+        { offset: 0.0, color: '#2d1b70' },
+        { offset: 0.62, color: '#170d42' },
+        { offset: 1.0, color: '#09051f' },
+    ],
+};
+const FACET_WINDOW_RADIAL: RadialGradientSpec = {
+    centerXRatio: 0.5,
+    centerYRatio: 0.42,
+    radiusXRatio: 0.7,
+    radiusYRatio: 0.6,
+    stops: [
+        { offset: 0.0, color: 'rgba(168, 130, 255, 0.78)' },
+        { offset: 0.52, color: 'rgba(76, 42, 176, 0.48)' },
+        { offset: 0.8, color: 'rgba(76, 42, 176, 0.0)' },
+    ],
+};
+export const FACET_CARD: CardDefinition = {
+    id: 'amethyst',
+    name: 'Facet',
+    tag: 'CRYSTAL',
+    trait: '紫晶折射 · Geode Prism',
+    serial: '007/012',
+    rarity: 'rare',
+    rarityMark: '◆◆',
+    rarityLabel: 'RARE',
+    frameBg: 'linear-gradient(155deg, #372975 0%, #1b1440 50%, #0e0a24 100%)',
+    plaqueBg: 'linear-gradient(180deg, rgba(27, 20, 58, 0.93), rgba(15, 11, 34, 0.96))',
+    edgeColor: '#110c2b',
+    textColor: '#f2efff',
+    windowBg:
+        'linear-gradient(125deg, rgba(255, 255, 255, 0.14) 0%, transparent 32%, rgba(176, 138, 255, 0.18) 54%, transparent 78%), ' +
+        'radial-gradient(70% 60% at 50% 42%, rgba(168, 130, 255, 0.78) 0%, rgba(76, 42, 176, 0.48) 52%, transparent 80%), ' +
+        'linear-gradient(175deg, #2d1b70 0%, #170d42 62%, #09051f 100%)',
+    frameGradient: {
+        angleDeg: 155,
+        stops: [
+            { offset: 0.0, color: '#372975' },
+            { offset: 0.5, color: '#1b1440' },
+            { offset: 1.0, color: '#0e0a24' },
+        ],
+    },
+    plaqueGradient: {
+        angleDeg: 180,
+        stops: [
+            { offset: 0.0, color: 'rgba(27, 20, 58, 0.93)' },
+            { offset: 1.0, color: 'rgba(15, 11, 34, 0.96)' },
+        ],
+    },
+    windowLinearGradient: FACET_WINDOW_LINEAR,
+    windowRadialLayers: [FACET_WINDOW_RADIAL],
+    windowLayers: [
+        { kind: 'linear', gradient: FACET_WINDOW_LINEAR },
+        { kind: 'radial', gradient: FACET_WINDOW_RADIAL },
+        {
+            kind: 'linear',
+            gradient: {
+                angleDeg: 125,
+                stops: [
+                    { offset: 0.0, color: 'rgba(255, 255, 255, 0.14)' },
+                    { offset: 0.32, color: 'rgba(255, 255, 255, 0.0)' },
+                    { offset: 0.32, color: 'rgba(176, 138, 255, 0.0)' },
+                    { offset: 0.54, color: 'rgba(176, 138, 255, 0.18)' },
+                    { offset: 0.78, color: 'rgba(176, 138, 255, 0.0)' },
+                ],
+            },
+        },
+    ],
+    character: {
+        resourcePath: 'textures/cards/amethyst/texture',
+        image: 'assets/characters/amethyst.png',
+        rigged: true,
+        eyeLeft: { x: 38.5, y: 47.0, size: 8.2 },
+        eyeRight: { x: 56.5, y: 46.0, size: 8.2 },
+        mouth: { x: 48.0, y: 55.5, width: 7.4 },
     },
 };
 
@@ -350,6 +809,80 @@ export const ORBIT_CARD: CardDefinition = {
         eyeLeft: { x: 39.0, y: 49.5, size: 7.4 },
         eyeRight: { x: 54.0, y: 48.5, size: 7.4 },
         mouth: { x: 46.8, y: 56.8, width: 6.8 },
+    },
+};
+
+/** 009/012 Vortex (id: nebula, Holo Rare, nebula starfield) — `cards-config.js:248-272` */
+export const VORTEX_CARD: CardDefinition = {
+    id: 'nebula',
+    name: 'Vortex',
+    tag: 'NEBULA',
+    trait: '星云坍缩 · Event Horizon',
+    serial: '009/012',
+    rarity: 'holo',
+    rarityMark: '◆◆◆',
+    rarityLabel: 'HOLO RARE',
+    frameBg: 'linear-gradient(155deg, #54206e 0%, #260d38 50%, #12051c 100%)',
+    plaqueBg: 'linear-gradient(180deg, rgba(36, 13, 52, 0.93), rgba(19, 6, 29, 0.96))',
+    edgeColor: '#160624',
+    textColor: '#fcedff',
+    windowBg:
+        'radial-gradient(circle, rgba(255, 230, 255, 0.78) 0 1px, transparent 1.6px) 6px 8px / 28px 28px, ' +
+        'radial-gradient(70% 58% at 50% 46%, rgba(255, 102, 224, 0.75) 0%, rgba(118, 34, 196, 0.5) 48%, transparent 82%), ' +
+        'linear-gradient(170deg, #24083d 0%, #4d136e 52%, #11041f 100%)',
+    frameGradient: {
+        angleDeg: 155,
+        stops: [
+            { offset: 0.0, color: '#54206e' },
+            { offset: 0.5, color: '#260d38' },
+            { offset: 1.0, color: '#12051c' },
+        ],
+    },
+    plaqueGradient: {
+        angleDeg: 180,
+        stops: [
+            { offset: 0.0, color: 'rgba(36, 13, 52, 0.93)' },
+            { offset: 1.0, color: 'rgba(19, 6, 29, 0.96)' },
+        ],
+    },
+    windowLinearGradient: {
+        angleDeg: 170,
+        stops: [
+            { offset: 0.0, color: '#24083d' },
+            { offset: 0.52, color: '#4d136e' },
+            { offset: 1.0, color: '#11041f' },
+        ],
+    },
+    windowRadialLayers: [
+        {
+            centerXRatio: 0.5,
+            centerYRatio: 0.46,
+            radiusXRatio: 0.7,
+            radiusYRatio: 0.58,
+            stops: [
+                { offset: 0.0, color: 'rgba(255, 102, 224, 0.75)' },
+                { offset: 0.48, color: 'rgba(118, 34, 196, 0.5)' },
+                { offset: 0.82, color: 'rgba(118, 34, 196, 0.0)' },
+            ],
+        },
+    ],
+    windowStarPatterns: [
+        {
+            tileSizeRefPx: 28,
+            offsetXRefPx: 6,
+            offsetYRefPx: 8,
+            dotRadiusRefPx: 1.0,
+            fadeRadiusRefPx: 1.6,
+            color: 'rgba(255, 230, 255, 0.78)',
+        },
+    ],
+    character: {
+        resourcePath: 'textures/cards/nebula/texture',
+        image: 'assets/characters/nebula.png',
+        rigged: true,
+        eyeLeft: { x: 41.5, y: 46.5, size: 6.8 },
+        eyeRight: { x: 53.0, y: 46.5, size: 6.8 },
+        mouth: { x: 47.5, y: 53.8, width: 6.2 },
     },
 };
 
@@ -564,19 +1097,47 @@ export const ASTRAL_CARD: CardDefinition = {
     },
 };
 
-export const REPRESENTATIVE_CARDS: readonly CardDefinition[] = [
+/** Authoritative 12-card catalog strictly ordered `001/012`..`012/012` (`cards-config.js:47-346`). */
+export const CARD_POOL: readonly CardDefinition[] = Object.freeze([
+    MOCHI_CARD,
+    VOXEL_CARD,
+    SPROUT_CARD,
+    NIMBUS_CARD,
+    EMBER_CARD,
+    TIDE_CARD,
+    FACET_CARD,
+    ORBIT_CARD,
+    VORTEX_CARD,
+    PRISMIX_CARD,
+    HELIOS_CARD,
+    ASTRAL_CARD,
+]);
+
+/** 6-card benchmark subset retained for S2 regression comparisons. */
+export const REPRESENTATIVE_CARDS: readonly CardDefinition[] = Object.freeze([
     MOCHI_CARD,
     EMBER_CARD,
     ORBIT_CARD,
     HELIOS_CARD,
     PRISMIX_CARD,
     ASTRAL_CARD,
-];
+]);
 
+/** @deprecated Compatibility alias for the 6-card S2 prototype subset; formal logic must use `CARD_POOL`. */
 export const CARD_POOL_PROTOTYPE: readonly CardDefinition[] = REPRESENTATIVE_CARDS;
 
+/** Strict catalog lookup by canonical card ID; throws on unknown ID rather than silently substituting Mochi. */
 export function getCardById(id: string): CardDefinition {
-    return REPRESENTATIVE_CARDS.find((c) => c.id === id) ?? MOCHI_CARD;
+    const found = CARD_POOL.find((c) => c.id === id);
+    if (!found) {
+        throw new Error(`Unknown card id: "${id}"`);
+    }
+    return found;
+}
+
+/** Explicit demo-only fallback lookup when a caller intentionally tolerates an unmapped preview ID. */
+export function getCardByIdOrDemoFallback(id: string): CardDefinition {
+    return CARD_POOL.find((c) => c.id === id) ?? MOCHI_CARD;
 }
 
 export function hexToRgb01(hex: string): [number, number, number] {

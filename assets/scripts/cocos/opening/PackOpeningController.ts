@@ -26,7 +26,7 @@ import {
     utils,
     view,
 } from 'cc';
-import { type CardFoilVariant, type CardRarity } from '../../core/card/CardData';
+import { CARD_POOL, type CardFoilVariant, type CardRarity } from '../../core/card/CardData';
 import { DEFAULT_CARD_DIMENSIONS } from '../../core/card/CardGeometry';
 import type { CardViewportMetrics } from '../../core/card/CardMotionController';
 import {
@@ -280,6 +280,8 @@ interface OpeningDebugHook {
     hitTestCardClientPoint: (clientX: number, clientY: number) => string | null;
     hitTestPackClientPoint: (clientX: number, clientY: number) => boolean;
     clearEventLog: () => void;
+    getCacheStats: () => ReturnType<typeof CardPrintBuilder.getDetailedCacheStats>;
+    setCacheSoftLimit: (maxEntries: number) => number;
 }
 
 function computeMaxTearY(contour: TearContour97): number {
@@ -993,6 +995,9 @@ export class PackOpeningController extends Component {
         let stageFeedbackEff: EffectAsset | null = null;
 
         const charPathsSet = new Set<string>();
+        for (const card of CARD_POOL) {
+            charPathsSet.add(card.character.resourcePath);
+        }
         const deckKeys = Object.keys(FIXED_TEST_DECKS) as TestDeckId[];
         for (const k of deckKeys) {
             for (const entry of FIXED_TEST_DECKS[k].entries) {
@@ -1036,7 +1041,7 @@ export class PackOpeningController extends Component {
                 this.stageFeedbackView.setEnabled(this.feedbackEnabled);
             }
 
-            const fallbackTex = charTexMap.values().next().value ?? mascotTex;
+            const fallbackTex = CardPrintBuilder.getSharedMissingPlaceholderTexture();
             this.spreadView = new CardSpreadView(this.cardsRootAnchor ?? this.node, initDeck, {
                 baseEffect: cardBaseEff,
                 holoEffect: cardHoloEff,
@@ -2243,21 +2248,23 @@ export class PackOpeningController extends Component {
         dbgW.isAlignHorizontalCenter = true;
         dbgW.bottom = 86;
 
-        // Row 1: 3 Fixed Test Decks
+        // Row 1: 5 Fixed Test Decks (3 baseline + 2 catalog verification decks) + God toggle
         const r1Y = 120;
         const deckConfigs: Array<{ id: TestDeckId; label: string; x: number }> = [
-            { id: 'mixed', label: 'Deck: Mixed', x: -210 },
-            { id: 'foil-variant', label: 'Deck: Foil', x: -70 },
-            { id: 'all-high-rarity', label: 'Deck: GodPack', x: 70 },
+            { id: 'mixed', label: 'Deck: Mixed', x: -290 },
+            { id: 'foil-variant', label: 'Deck: Foil', x: -180 },
+            { id: 'all-high-rarity', label: 'Deck: GodPack', x: -70 },
+            { id: 'catalog-a', label: 'Deck: Cat A', x: 40 },
+            { id: 'catalog-b', label: 'Deck: Cat B', x: 150 },
         ];
         for (const cfg of deckConfigs) {
-            const btn = this.makeButton(debugDock, `Deck_${cfg.id}`, cfg.x, r1Y, 130, 30, cfg.label, () => {
+            const btn = this.makeButton(debugDock, `Deck_${cfg.id}`, cfg.x, r1Y, 104, 30, cfg.label, () => {
                 this.audioRouter.onUiClick();
                 this.resetForPlayAgain(cfg.id);
             });
             this.deckButtons.set(cfg.id, btn.bg);
         }
-        const godBtn = this.makeButton(debugDock, 'GodPackToggleBtn', 215, r1Y, 120, 30, 'God: OFF', () => {
+        const godBtn = this.makeButton(debugDock, 'GodPackToggleBtn', 266, r1Y, 112, 30, 'God: OFF', () => {
             if (!this.packView) return;
             this.audioRouter.onUiClick();
             this.packView.setGodPack(!this.packView.getGodPack());
@@ -2670,7 +2677,16 @@ export class PackOpeningController extends Component {
         const theme = PACK_THEMES[themeIdx] ?? PACK_THEMES[2];
 
         if (this.stageSubLabel) {
-            const modeTag = this.activeDeckId === 'mixed' ? 'MIXED' : this.activeDeckId === 'foil-variant' ? 'FOIL-VAR' : 'GOD-HIGH';
+            const modeTag =
+                this.activeDeckId === 'mixed'
+                    ? 'MIXED'
+                    : this.activeDeckId === 'foil-variant'
+                      ? 'FOIL-VAR'
+                      : this.activeDeckId === 'all-high-rarity'
+                        ? 'GOD-HIGH'
+                        : this.activeDeckId === 'catalog-a'
+                          ? 'CATALOG-A'
+                          : 'CATALOG-B';
             this.stageSubLabel.string = `${modeTag} · ${isGod ? 'GOD PACK' : theme.code} · ${stage.toUpperCase()} (${this.measuredFps} FPS)`;
         }
 
@@ -2792,7 +2808,7 @@ export class PackOpeningController extends Component {
             this.feedbackBtnLabel.string = this.feedbackEnabled ? 'Feedback: ON' : 'Feedback: OFF';
         }
         this.deckButtons.forEach((gfx, id) => {
-            this.paintButtonBg(gfx, 130, 30, this.activeDeckId === id);
+            this.paintButtonBg(gfx, 104, 30, this.activeDeckId === id);
         });
         if (this.debugInfoLabel && this.debugPanelVisible) {
             const dc = director.root?.device?.numDrawCalls ?? 0;
@@ -3293,6 +3309,8 @@ export class PackOpeningController extends Component {
             clearEventLog: () => {
                 this.eventLog.length = 0;
             },
+            getCacheStats: () => CardPrintBuilder.getDetailedCacheStats(),
+            setCacheSoftLimit: (maxEntries: number) => CardPrintBuilder.setPrintCacheSoftLimit(maxEntries),
         };
         (globalThis as unknown as { __PRISM_OPENING_DEBUG__?: OpeningDebugHook }).__PRISM_OPENING_DEBUG__ = hook;
     }

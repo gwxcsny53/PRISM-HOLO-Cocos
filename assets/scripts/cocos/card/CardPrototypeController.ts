@@ -26,12 +26,13 @@ import {
     utils,
 } from 'cc';
 import {
+    CARD_POOL,
     type CardDefinition,
     type CardFoilVariant,
     ORBIT_CARD,
-    REPRESENTATIVE_CARDS,
-    getCardById,
+    resolveFullArtResourcePath,
 } from '../../core/card/CardData';
+import { findCardById, requireCardById } from '../../core/card/CardCatalog';
 import {
     HOLO_DEBUG_LAYER_MODES,
     type HoloDebugLayerMode,
@@ -55,6 +56,9 @@ const { ccclass } = _decorator;
 
 export type CardInspectView = 'front' | 'back' | 'side';
 export type CardPrototypeMode = 'formal' | 'material-debug';
+export type CustomAssetTestMode = 'normal' | 'unrigged' | 'full-art' | 'missing-asset';
+
+const CARDS_PER_PAGE = 6;
 
 interface UiTargetRef {
     node: Node;
@@ -96,6 +100,14 @@ interface CardDebugHook {
         fanCenterY: number;
     } | null;
     getStats: () => Record<string, unknown>;
+    // S3.1 catalog, custom asset & cache verification extensions
+    getCatalogIds: () => string[];
+    getPage: () => number;
+    setPage: (page: number) => void;
+    setCustomAssetMode: (mode: CustomAssetTestMode) => void;
+    setCacheSoftLimit: (maxEntries: number) => number;
+    getCacheStats: () => ReturnType<typeof CardPrintBuilder.getDetailedCacheStats>;
+    getActiveCardInfo: () => Record<string, unknown>;
 }
 
 /**
@@ -117,6 +129,12 @@ export class CardPrototypeController extends Component {
     private backEffectAsset: EffectAsset | null = null;
     private auraEffectAsset: EffectAsset | null = null;
     private readonly charTexCache = new Map<string, Texture2D>();
+    private readonly inflightTexLoads = new Map<string, Array<(tex: Texture2D | null) => void>>();
+    private testFullArtTex: Texture2D | null = null;
+    private customAssetMode: CustomAssetTestMode = 'normal';
+    private currentPage = 0;
+    private lastLoadError: string | null = null;
+    private lastTextureLoadMs = 0;
 
     private backdropMesh: Mesh | null = null;
     private backdropMat: Material | null = null;
@@ -166,7 +184,9 @@ export class CardPrototypeController extends Component {
     private modeToggleLabel: Label | null = null;
     private reducedBtnLabel: Label | null = null;
     private viewButtons: Map<CardInspectView, Graphics> = new Map();
-    private cardButtons: Map<string, Graphics> = new Map();
+    private formalSlotButtons: Array<{ node: Node; bg: Graphics; label: Label }> = [];
+    private dbgSlotButtons: Array<{ node: Node; bg: Graphics; label: Label }> = [];
+    private formalPageLabel: Label | null = null;
     private variantButtons: Map<CardFoilVariant, Graphics> = new Map();
     private holoBtnLabel: Label | null = null;
     private poseBtnLabel: Label | null = null;
@@ -221,6 +241,8 @@ export class CardPrototypeController extends Component {
 
     start(): void {
         CardPrintBuilder.acquireSharedScope();
+        const initIdx = CARD_POOL.findIndex((c) => c.id === this.activeCard.id);
+        this.currentPage = initIdx >= 0 ? Math.floor(initIdx / CARDS_PER_PAGE) : 0;
         if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
             this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         }
@@ -266,6 +288,12 @@ export class CardPrototypeController extends Component {
         this.clearStressCards();
         this.cardView?.destroy();
         this.cardView = null;
+        this.inflightTexLoads.clear();
+
+        if (this.testFullArtTex && this.testFullArtTex.isValid) {
+            this.testFullArtTex.destroy();
+        }
+        this.testFullArtTex = null;
 
         this.backdropMesh?.destroy();
         this.backdropMat?.destroy();
@@ -359,6 +387,7 @@ export class CardPrototypeController extends Component {
                 backEffect: backEff,
                 auraEffect: auraEff,
                 characterBodyTexture: initCharTex,
+                useSharedPrintCache: true,
             });
             this.resetInteractiveCard();
         };
@@ -405,28 +434,145 @@ export class CardPrototypeController extends Component {
         });
     }
 
-    private loadCharacterTexture(resourcePath: string, cb: (tex: Texture2D) => void): void {
+    private loadTextureResource(resourcePath: string, cb: (tex: Texture2D | null) => void): void {
         const cached = this.charTexCache.get(resourcePath);
         if (cached && cached.isValid) {
+            this.lastTextureLoadMs = 0;
             cb(cached);
             return;
         }
+        const existingWaiters = this.inflightTexLoads.get(resourcePath);
+        if (existingWaiters) {
+            existingWaiters.push(cb);
+            return;
+        }
+        const waiters: Array<(tex: Texture2D | null) => void> = [cb];
+        this.inflightTexLoads.set(resourcePath, waiters);
+        const loadT0 = performance.now();
         resources.load(resourcePath, Texture2D, (err, asset) => {
+            const elapsed = performance.now() - loadT0;
+            const callbacks = this.inflightTexLoads.get(resourcePath) ?? waiters;
+            this.inflightTexLoads.delete(resourcePath);
             if (this.isDestroyed) return;
-            if (err) {
-                console.error(`Failed to load texture ${resourcePath}:`, err);
+            if (err || !asset) {
+                this.lastLoadError = `Failed to load texture ${resourcePath}: ${String(err ?? 'null asset')}`;
+                console.error(`[CardPrototypeController] ${this.lastLoadError}`);
+                this.lastTextureLoadMs = elapsed;
+                for (const fn of callbacks) fn(null);
                 return;
             }
+            this.lastLoadError = null;
+            this.lastTextureLoadMs = elapsed;
             this.charTexCache.set(resourcePath, asset);
-            cb(asset);
+            for (const fn of callbacks) fn(asset);
         });
     }
 
-    private resetInteractiveCard(): void {
+    private loadCharacterTexture(resourcePath: string, cb: (tex: Texture2D) => void): void {
+        this.loadTextureResource(resourcePath, (tex) => {
+            if (this.isDestroyed) return;
+            if (tex && tex.isValid) {
+                cb(tex);
+                return;
+            }
+            cb(CardPrintBuilder.getSharedMissingPlaceholderTexture());
+        });
+    }
+
+    private getTotalPages(): number {
+        return Math.max(1, Math.ceil(CARD_POOL.length / CARDS_PER_PAGE));
+    }
+
+    private setPage(page: number): void {
+        const total = this.getTotalPages();
+        const next = ((Math.floor(page) % total) + total) % total;
+        if (next === this.currentPage) return;
+        this.currentPage = next;
+        this.refreshUi();
+    }
+
+    private buildEffectiveCardDefinition(): {
+        card: CardDefinition;
+        fullArtTex: Texture2D | null;
+    } {
+        if (this.customAssetMode === 'unrigged') {
+            return {
+                card: {
+                    ...this.activeCard,
+                    character: {
+                        resourcePath: this.activeCard.character.resourcePath,
+                        image: this.activeCard.character.image,
+                        rigged: false,
+                    },
+                },
+                fullArtTex: null,
+            };
+        }
+        if (this.customAssetMode === 'full-art') {
+            if (!this.testFullArtTex || !this.testFullArtTex.isValid) {
+                this.testFullArtTex = CardPrintBuilder.createTestFullArtGeometricTexture();
+            }
+            return {
+                card: {
+                    ...this.activeCard,
+                    fullArtImage: 'assets/test/geometric-cover.png',
+                    fullArtResourcePath: 'test/geometric-cover',
+                },
+                fullArtTex: this.testFullArtTex,
+            };
+        }
+        if (this.customAssetMode === 'missing-asset') {
+            return {
+                card: {
+                    ...this.activeCard,
+                    character: {
+                        ...this.activeCard.character,
+                        resourcePath: 'textures/cards/__missing_test__/texture',
+                        image: 'assets/characters/__missing_test__.png',
+                    },
+                },
+                fullArtTex: null,
+            };
+        }
+        const fullPath = resolveFullArtResourcePath(this.activeCard);
+        return {
+            card: this.activeCard,
+            fullArtTex: fullPath ? this.charTexCache.get(fullPath) ?? null : null,
+        };
+    }
+
+    private applyEffectiveActiveCard(): void {
+        const { card: effectiveCard, fullArtTex } = this.buildEffectiveCardDefinition();
+        const reqToken = ++this.cardLoadToken;
+        this.interaction.reset(this.motion);
+        this.motion.cancelAutoFlip();
+
+        this.loadCharacterTexture(effectiveCard.character.resourcePath, (tex) => {
+            if (this.isDestroyed || reqToken !== this.cardLoadToken) return;
+            this.cardView?.setCard(effectiveCard, tex, undefined, fullArtTex);
+            if (this.mode === 'formal') {
+                this.resetInteractiveCard(effectiveCard);
+            } else {
+                this.cardView?.setMaterialDebugPresentation();
+                this.syncMaterialDebugPose();
+                this.refreshUi();
+            }
+        });
+        this.refreshUi();
+    }
+
+    private setCustomAssetMode(mode: CustomAssetTestMode): void {
+        if (this.customAssetMode === mode) return;
+        this.customAssetMode = mode;
+        this.applyEffectiveActiveCard();
+    }
+
+    private resetInteractiveCard(cardOverride?: CardDefinition): void {
+        const card = cardOverride ?? this.buildEffectiveCardDefinition().card;
         this.interaction.reset(this.motion);
         this.onRevealCount = 0;
         this.onRevealSettledCount = 0;
-        this.motion.resetForCard(this.activeCard, {
+        this.motion.resetForCard(card, {
             variant: this.activeVariant,
             reducedMotion: this.reducedMotion,
             slotIndex: 0,
@@ -444,29 +590,24 @@ export class CardPrototypeController extends Component {
     }
 
     private selectCard(cardId: string): void {
-        const card = getCardById(cardId);
+        const card = findCardById(cardId);
+        if (!card) {
+            console.error(`[CardPrototypeController] Unknown cardId "${cardId}"; refusing silent fallback.`);
+            return;
+        }
         this.activeCard = card;
-        const reqToken = ++this.cardLoadToken;
-        this.interaction.reset(this.motion);
-        this.motion.cancelAutoFlip();
-
-        this.loadCharacterTexture(card.character.resourcePath, (tex) => {
-            if (this.isDestroyed || reqToken !== this.cardLoadToken) return;
-            this.cardView?.setCard(card, tex);
-            if (this.mode === 'formal') {
-                this.resetInteractiveCard();
-            } else {
-                this.cardView?.setMaterialDebugPresentation();
-                this.syncMaterialDebugPose();
-                this.refreshUi();
-            }
-        });
-        this.refreshUi();
+        this.customAssetMode = 'normal';
+        const idx = CARD_POOL.indexOf(card);
+        if (idx >= 0) {
+            this.currentPage = Math.floor(idx / CARDS_PER_PAGE);
+        }
+        this.applyEffectiveActiveCard();
     }
 
     private setVariant(variant: CardFoilVariant): void {
         this.activeVariant = variant;
-        this.cardView?.setFoilVariant(variant);
+        const { fullArtTex } = this.buildEffectiveCardDefinition();
+        this.cardView?.setFoilVariant(variant, fullArtTex);
         if (this.mode === 'formal') {
             this.resetInteractiveCard();
         } else {
@@ -577,7 +718,7 @@ export class CardPrototypeController extends Component {
         if (!fallbackTex) return;
 
         for (const s of slots) {
-            const def = getCardById(s.cardId);
+            const def = requireCardById(s.cardId);
             const cv = new CardView(this.cardRoot, def, {
                 baseEffect: this.baseEffectAsset,
                 holoEffect: this.holoEffectAsset,
@@ -585,6 +726,7 @@ export class CardPrototypeController extends Component {
                 backEffect: this.backEffectAsset,
                 auraEffect: this.auraEffectAsset,
                 characterBodyTexture: fallbackTex,
+                useSharedPrintCache: true,
             });
             cv.setFoilVariant(s.variant);
             cv.setMaterialDebugPresentation();
@@ -1128,15 +1270,37 @@ export class CardPrototypeController extends Component {
             formalDock.setScale(s, s, 1);
         }
 
-        const cardSpacing = 114;
-        const cardStartX = -((REPRESENTATIVE_CARDS.length - 1) * cardSpacing) * 0.5;
-        REPRESENTATIVE_CARDS.forEach((c, idx) => {
-            const b = this.makeButton(formalDock, `FormalCardBtn_${c.id}`, cardStartX + idx * cardSpacing, 18, 104, 28, c.name, () => {
-                this.uiFocused = true;
-                this.selectCard(c.id);
-            });
-            this.cardButtons.set(`formal_${c.id}`, b.bg);
+        const cardSpacing = 98;
+        const cardStartX = -((CARDS_PER_PAGE - 1) * cardSpacing) * 0.5;
+        this.makeButton(formalDock, 'FormalPrevPageBtn', -334, 18, 56, 28, '◀', () => {
+            this.uiFocused = true;
+            this.setPage(this.currentPage - 1);
         });
+        this.formalSlotButtons = [];
+        for (let slot = 0; slot < CARDS_PER_PAGE; slot++) {
+            const b = this.makeButton(formalDock, `FormalCardSlot_${slot}`, cardStartX + slot * cardSpacing, 18, 92, 28, '', () => {
+                this.uiFocused = true;
+                const card = CARD_POOL[this.currentPage * CARDS_PER_PAGE + slot];
+                if (card) this.selectCard(card.id);
+            });
+            this.formalSlotButtons.push(b);
+        }
+        this.makeButton(formalDock, 'FormalNextPageBtn', 334, 18, 56, 28, '▶', () => {
+            this.uiFocused = true;
+            this.setPage(this.currentPage + 1);
+        });
+
+        const pageLblNode = new Node('FormalPageLabel');
+        pageLblNode.layer = Layers.Enum.UI_2D;
+        pageLblNode.parent = formalDock;
+        pageLblNode.setPosition(-276, -18, 0);
+        pageLblNode.addComponent(UITransform).setContentSize(140, 24);
+        this.formalPageLabel = pageLblNode.addComponent(Label);
+        this.formalPageLabel.fontSize = 13;
+        this.formalPageLabel.lineHeight = 16;
+        this.formalPageLabel.horizontalAlign = Label.HorizontalAlign.CENTER;
+        this.formalPageLabel.verticalAlign = Label.VerticalAlign.CENTER;
+        this.formalPageLabel.color = new Color(210, 232, 220, 235);
 
         const fVariants: Array<{ v: CardFoilVariant; lbl: string; x: number }> = [
             { v: 'none', lbl: 'Var: None', x: -120 },
@@ -1190,11 +1354,19 @@ export class CardPrototypeController extends Component {
             holoDock.setScale(s, s, 1);
         }
 
-        REPRESENTATIVE_CARDS.forEach((c, idx) => {
-            const b = this.makeButton(holoDock, `DbgCardBtn_${c.id}`, cardStartX + idx * cardSpacing, 38, 104, 30, c.name, () => {
-                this.selectCard(c.id);
+        this.makeButton(holoDock, 'DbgPrevPageBtn', -334, 38, 56, 30, '◀', () => {
+            this.setPage(this.currentPage - 1);
+        });
+        this.dbgSlotButtons = [];
+        for (let slot = 0; slot < CARDS_PER_PAGE; slot++) {
+            const b = this.makeButton(holoDock, `DbgCardSlot_${slot}`, cardStartX + slot * cardSpacing, 38, 92, 30, '', () => {
+                const card = CARD_POOL[this.currentPage * CARDS_PER_PAGE + slot];
+                if (card) this.selectCard(card.id);
             });
-            this.cardButtons.set(`dbg_${c.id}`, b.bg);
+            this.dbgSlotButtons.push(b);
+        }
+        this.makeButton(holoDock, 'DbgNextPageBtn', 334, 38, 56, 30, '▶', () => {
+            this.setPage(this.currentPage + 1);
         });
 
         const dVariants: Array<{ v: CardFoilVariant; lbl: string; x: number }> = [
@@ -1279,8 +1451,9 @@ export class CardPrototypeController extends Component {
                     : this.motion.revealed
                         ? 'REVEALED'
                         : 'UNREVEALED';
+            const customTag = this.customAssetMode !== 'normal' ? ` | ${this.customAssetMode.toUpperCase()}` : '';
             this.titleLabel.string =
-                `PRISM · ${this.activeCard.name} (${this.activeCard.rarityLabel}) | ${this.activeVariant.toUpperCase()} | ${stateTag}`;
+                `PRISM · ${this.activeCard.serial} ${this.activeCard.name} (${this.activeCard.rarityLabel}) | ${this.activeVariant.toUpperCase()} | ${stateTag}${customTag}`;
         }
 
         if (this.subtitleLabel) {
@@ -1312,9 +1485,29 @@ export class CardPrototypeController extends Component {
         for (const [view, bg] of this.viewButtons.entries()) {
             this.paintButtonBg(bg, 82, 30, view === this.currentView);
         }
-        for (const [key, bg] of this.cardButtons.entries()) {
-            const cid = key.replace(/^(formal|dbg)_/, '');
-            this.paintButtonBg(bg, 104, key.startsWith('formal_') ? 28 : 30, cid === this.activeCard.id);
+        const totalPages = this.getTotalPages();
+        const pageOffset = this.currentPage * CARDS_PER_PAGE;
+        for (let slot = 0; slot < CARDS_PER_PAGE; slot++) {
+            const card = CARD_POOL[pageOffset + slot];
+            const fBtn = this.formalSlotButtons[slot];
+            const dBtn = this.dbgSlotButtons[slot];
+            const isActive = Boolean(card && card.id === this.activeCard.id);
+            const labelText = card ? `${Number(card.serial.slice(0, 3))}.${card.name}` : '-';
+            if (fBtn) {
+                fBtn.node.active = Boolean(card);
+                fBtn.label.string = labelText;
+                this.paintButtonBg(fBtn.bg, 92, 28, isActive);
+            }
+            if (dBtn) {
+                dBtn.node.active = Boolean(card);
+                dBtn.label.string = labelText;
+                this.paintButtonBg(dBtn.bg, 92, 30, isActive);
+            }
+        }
+        if (this.formalPageLabel) {
+            const startNo = pageOffset + 1;
+            const endNo = Math.min(CARD_POOL.length, pageOffset + CARDS_PER_PAGE);
+            this.formalPageLabel.string = `Page ${this.currentPage + 1}/${totalPages} (${startNo}-${endNo})`;
         }
         for (const [key, bg] of this.variantButtons.entries()) {
             const v = String(key).replace(/^(formal|dbg)_/, '');
@@ -1497,6 +1690,7 @@ export class CardPrototypeController extends Component {
             getStats: () => {
                 const res = this.cardView?.getResourceStats();
                 const optics = this.cardView?.getOptics();
+                const effectiveCard = this.buildEffectiveCardDefinition().card;
                 const sorted = this.frameSamplesMs.slice().sort((a, b) => a - b);
                 const p50 = sorted.length ? sorted[Math.floor((sorted.length - 1) * 0.5)] : this.measuredFrameMs;
                 const p95 = sorted.length ? sorted[Math.floor((sorted.length - 1) * 0.95)] : this.measuredFrameMs;
@@ -1504,10 +1698,20 @@ export class CardPrototypeController extends Component {
                 return {
                     mode: this.mode,
                     cardId: this.activeCard.id,
+                    renderedCardId: this.cardView?.card.id ?? null,
+                    renderedVariant: this.cardView?.getFoilVariant() ?? null,
                     cardName: this.activeCard.name,
                     rarity: this.activeCard.rarity,
                     variant: this.activeVariant,
                     serial: this.activeCard.serial,
+                    resourcePath: effectiveCard.character.resourcePath,
+                    customAssetMode: this.customAssetMode,
+                    currentPage: this.currentPage,
+                    totalPages: this.getTotalPages(),
+                    lastLoadError: this.lastLoadError,
+                    lastTextureLoadMs: Number(this.lastTextureLoadMs.toFixed(2)),
+                    boundTextures: this.cardView?.getBoundTextureStatus() ?? null,
+                    cacheStats: CardPrintBuilder.getDetailedCacheStats(),
                     view: this.currentView,
                     eulerDeg: this.currentEuler,
                     holoEnabled: this.holoEnabled,
@@ -1540,6 +1744,27 @@ export class CardPrototypeController extends Component {
                         cornerRadius: this.cardView?.dims.cornerRadius ?? 0,
                     },
                     charPopZ: this.cardView?.getCharPopWorldZ() ?? 0,
+                };
+            },
+            getCatalogIds: () => CARD_POOL.map((c) => c.id),
+            getPage: () => this.currentPage,
+            setPage: (page: number) => this.setPage(page),
+            setCustomAssetMode: (mode: CustomAssetTestMode) => this.setCustomAssetMode(mode),
+            setCacheSoftLimit: (maxEntries: number) => CardPrintBuilder.setPrintCacheSoftLimit(maxEntries),
+            getCacheStats: () => CardPrintBuilder.getDetailedCacheStats(),
+            getActiveCardInfo: () => {
+                const effectiveCard = this.buildEffectiveCardDefinition().card;
+                return {
+                    id: effectiveCard.id,
+                    name: effectiveCard.name,
+                    serial: effectiveCard.serial,
+                    rarity: effectiveCard.rarity,
+                    variant: this.activeVariant,
+                    resourcePath: effectiveCard.character.resourcePath,
+                    rigged: effectiveCard.character.rigged,
+                    customAssetMode: this.customAssetMode,
+                    boundTextures: this.cardView?.getBoundTextureStatus() ?? null,
+                    lastLoadError: this.lastLoadError,
                 };
             },
         };

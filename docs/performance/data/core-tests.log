@@ -1,0 +1,198 @@
+PASS: audio-event-routing.test.mjs
+(node:35864) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/audio/AudioEventTypes.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\audio-event-routing.test.mjs (293.6061ms)
+PASS: audio-sfx-math.test.mjs
+(node:17952) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/audio/AudioSfxMath.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\audio-sfx-math.test.mjs (217.1837ms)
+card-catalog.test.mjs: ALL PASS
+(node:11040) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/card/CardData.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\card-catalog.test.mjs (325.4015ms)
+card-fan-layout.test.mjs: all assertions passed
+(node:31416) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/card/CardFanLayout.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\card-fan-layout.test.mjs (187.8066ms)
+card-geometry.test.mjs: ALL TESTS PASSED
+(node:40844) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/card/CardData.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\card-geometry.test.mjs (257.5181ms)
+CARD_HOLO_TESTS_PASSED
+(node:38240) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/card/CardData.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\card-holo.test.mjs (267.3669ms)
+CARD_INTERACTION_TESTS_PASSED
+(node:24552) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/card/CardData.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\card-interaction.test.mjs (415.8904ms)
+CARD_MOTION_TESTS_PASSED
+(node:39480) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/card/CardData.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\card-motion.test.mjs (397.1521ms)
+card-orbit.test.mjs: all assertions passed
+(node:28680) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/card/CardFanLayout.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\card-orbit.test.mjs (287.0161ms)
+card-spread-interaction.test.mjs: all assertions passed
+(node:9764) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/card/CardGeometry.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\card-spread-interaction.test.mjs (477.4927ms)
+card-spread.test.mjs: all assertions passed
+(node:34228) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/card/CardGeometry.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\card-spread.test.mjs (529.6216ms)
+card-texture-cache.test.mjs: ALL PASS
+(node:12468) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/card/CardTextureCache.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\card-texture-cache.test.mjs (261.409ms)
+card-window-layers.test.mjs: ALL PASS
+(node:24944) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/card/CardData.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\card-window-layers.test.mjs (258.0305ms)
+(node:20832) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/card/CardHoloData.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ CardHoloData: cascade override priority and custom 5-stop rainbow sampling (6.4307ms)
+✔ Particle, StageImpact, PackFeedback, PullBanner, and RibbonJet customizations behave cleanly (13.8881ms)
+✔ Interaction customization: tap-to-open, autoReveal all/none, allowSwipeReveal, and allowZoom (10.2738ms)
+opening-input-audio-assets.test.mjs: ALL PASS
+(node:19484) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/audio/AudioEventTypes.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\opening-input-audio-assets.test.mjs (465.4936ms)
+(node:33784) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/opening/OpeningPresentationConfig.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ OpeningPresentationConfig: default preset and minimal preset resolve cleanly (3.3318ms)
+✔ OpeningPresentationConfig: rejects unknown keys & prototype pollution strictly (0.4127ms)
+✔ OpeningPresentationConfig: rejects out-of-range numbers, invalid colors, palettes, paths, and themes (0.9208ms)
+✔ OpeningPresentationConfig: legacy top-level OpeningOptions override nested presentation and isolate input (0.4065ms)
+(node:24608) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/audio/AudioEventTypes.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ resolvePackTheme & validateAndBuildPackOpeningData support custom theme catalog + defaultThemeId + legacy aliases (2.7386ms)
+✔ AudioEventRouter: filters, enabled gate, fault isolation, and clean rip reset (0.9166ms)
+✔ PackOpeningSession: handle.finished settles even if hooks.onTerminate throws (2.1906ms)
+opening-request.test.mjs: ALL PASS
+(node:2528) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/card/CardData.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\opening-request.test.mjs (495.4734ms)
+opening-session.test.mjs: ALL PASS
+(node:21136) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/card/CardGeometry.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\opening-session.test.mjs (484.1404ms)
+pack-core.test.mjs: ALL TESTS PASSED
+(node:22516) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/pack/SpringValue.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\pack-core.test.mjs (494.9502ms)
+pack-feedback.test.mjs: ALL PASS
+(node:34988) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/card/CardData.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\pack-feedback.test.mjs (598.3127ms)
+particle-geometry.test.mjs: all assertions passed
+(node:35512) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/effects/OpeningParticleController.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\particle-geometry.test.mjs (464.1946ms)
+particle-presets.test.mjs: all assertions passed
+(node:38720) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/effects/ParticlePresets.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\particle-presets.test.mjs (538.9194ms)
+particle-simulation.test.mjs: all assertions passed
+(node:31016) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/effects/OpeningParticleController.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\particle-simulation.test.mjs (415.2755ms)
+pull-banner.test.mjs: ALL PASS
+(node:19048) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/card/CardData.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\pull-banner.test.mjs (327.8156ms)
+ribbon-geometry.test.mjs: all assertions passed
+(node:16160) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/pack/PackGeometry.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\ribbon-geometry.test.mjs (340.4114ms)
+ribbon-jet.test.mjs: all assertions passed
+(node:11508) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/effects/RibbonJetController.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\ribbon-jet.test.mjs (312.3515ms)
+stage-impact.test.mjs: ALL PASS
+(node:1880) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/effects/StageImpactController.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\stage-impact.test.mjs (260.7539ms)
+tear-curl.test.mjs: ALL TESTS PASSED
+(node:14944) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/pack/PackGeometry.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\tear-curl.test.mjs (412.4406ms)
+tear-geometry.test.mjs: ALL TESTS PASSED
+(node:22636) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/pack/PackGeometry.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\tear-geometry.test.mjs (3193.2518ms)
+tear-interaction.test.mjs: ALL TESTS PASSED
+(node:36556) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/proj/PRISM-HOLO-Cocos/assets/scripts/core/pack/PackGeometry.ts is not specified and it doesn't parse as CommonJS.
+Reparsing as ES module because module syntax was detected. This incurs a performance overhead.
+To eliminate this warning, add "type": "module" to \\?\F:\proj\PRISM-HOLO-Cocos\package.json.
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ F:\proj\PRISM-HOLO-Cocos\tests\core\tear-interaction.test.mjs (310.2623ms)
+ℹ tests 38
+ℹ suites 0
+ℹ pass 38
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 4151.2949

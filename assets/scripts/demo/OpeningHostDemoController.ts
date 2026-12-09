@@ -479,7 +479,7 @@ export class OpeningHostDemoController extends Component {
         await comp.initialize({
             catalog: this.customCatalog,
             assets: this.customAssetProvider ?? undefined,
-            audioEnabled: true,
+            audioEnabled: opts?.presentation?.audio?.enabled ?? true,
             showDefaultHud: true,
             brandCopyMode: 'host',
             presentation: opts?.presentation,

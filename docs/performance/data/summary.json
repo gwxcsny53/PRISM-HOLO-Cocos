@@ -1,0 +1,3131 @@
+{
+  "desktop": {
+    "status": "PASS",
+    "soakSource": "desktop.json",
+    "environment": {
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+      "viewport": [
+        1320,
+        1120,
+        1
+      ],
+      "renderer": "ANGLE (NVIDIA, NVIDIA GeForce GTX 1060 6GB (0x00001C03) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "vendor": "Google Inc. (NVIDIA)",
+      "hardwareConcurrency": 12,
+      "deviceMemory": 32,
+      "canvas": [
+        1280,
+        960
+      ],
+      "visibility": "visible"
+    },
+    "modes": [
+      {
+        "mode": "default",
+        "stages": {
+          "sealed": {
+            "fps": 59.998666696295636,
+            "frameMs": {
+              "samples": 270,
+              "mean": 16.667037037037037,
+              "p50": 16.69999999999891,
+              "p95": 16.799999999999272,
+              "p99": 16.80000000000291,
+              "max": 17,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "cpuMs": {
+              "samples": 270,
+              "mean": 0.2425925921510767,
+              "p50": 0.20000004768371582,
+              "p95": 0.3999999761581421,
+              "p99": 0.5,
+              "max": 0.5,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "drawCalls": {
+              "samples": 270,
+              "mean": 51,
+              "p50": 51,
+              "p95": 51,
+              "p99": 51,
+              "max": 51,
+              "over33_333": 270,
+              "over50": 270
+            }
+          },
+          "active": {
+            "fps": 57.716462686722096,
+            "frameMs": {
+              "samples": 556,
+              "mean": 17.326079136690648,
+              "p50": 16.69999999999891,
+              "p95": 16.799999999999272,
+              "p99": 16.900000000001455,
+              "max": 283.2999999999993,
+              "over33_333": 3,
+              "over50": 2
+            },
+            "cpuMs": {
+              "samples": 556,
+              "mean": 2.3356115136215156,
+              "p50": 0.8999999761581421,
+              "p95": 8.800000071525574,
+              "p99": 11.399999976158142,
+              "max": 23.299999952316284,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "drawCalls": {
+              "samples": 556,
+              "mean": 75.96762589928058,
+              "p50": 70,
+              "p95": 105,
+              "p99": 105,
+              "max": 106,
+              "over33_333": 556,
+              "over50": 556
+            }
+          },
+          "settled": {
+            "fps": 59.99822883457306,
+            "frameMs": {
+              "samples": 271,
+              "mean": 16.66715867158674,
+              "p50": 16.69999999999709,
+              "p95": 16.799999999999272,
+              "p99": 16.899999999997817,
+              "max": 16.900000000001455,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "cpuMs": {
+              "samples": 271,
+              "mean": 0.36162361667604903,
+              "p50": 0.30000007152557373,
+              "p95": 0.7000000476837158,
+              "p99": 0.8999999761581421,
+              "max": 1.1999999284744263,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "drawCalls": {
+              "samples": 271,
+              "mean": 72.07380073800738,
+              "p50": 72,
+              "p95": 73,
+              "p99": 74,
+              "max": 74,
+              "over33_333": 271,
+              "over50": 271
+            }
+          }
+        },
+        "cache": {
+          "uniqueTextures": 30,
+          "scopeRefCount": 1,
+          "softLimit": 48,
+          "activeRefEntries": 25,
+          "totalRefCount": 25,
+          "estimatedBytes": 83091456,
+          "peakEntries": 30,
+          "peakBytes": 83091456,
+          "hitCount": 90,
+          "missCount": 35,
+          "evictionCount": 0,
+          "deferredDisposalCount": 0,
+          "byBucket": {
+            "frontBase": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 35241984,
+              "peakEntries": 6,
+              "peakBytes": 35241984,
+              "hitCount": 18,
+              "missCount": 7,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "frontPlaque": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 35241984,
+              "peakEntries": 6,
+              "peakBytes": 35241984,
+              "hitCount": 18,
+              "missCount": 7,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "frontFallback": {
+              "entryCount": 0,
+              "activeRefEntries": 0,
+              "totalRefCount": 0,
+              "estimatedBytes": 0,
+              "peakEntries": 0,
+              "peakBytes": 0,
+              "hitCount": 0,
+              "missCount": 0,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "sideEdge": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 24576,
+              "peakEntries": 6,
+              "peakBytes": 24576,
+              "hitCount": 18,
+              "missCount": 7,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "charBody": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 6291456,
+              "peakEntries": 6,
+              "peakBytes": 6291456,
+              "hitCount": 18,
+              "missCount": 7,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "charJoy": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 6291456,
+              "peakEntries": 6,
+              "peakBytes": 6291456,
+              "hitCount": 18,
+              "missCount": 7,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "charComposite": {
+              "entryCount": 0,
+              "activeRefEntries": 0,
+              "totalRefCount": 0,
+              "estimatedBytes": 0,
+              "peakEntries": 0,
+              "peakBytes": 0,
+              "hitCount": 0,
+              "missCount": 0,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            }
+          }
+        }
+      },
+      {
+        "mode": "custom",
+        "stages": {
+          "sealed": {
+            "fps": 60.00176475778703,
+            "frameMs": {
+              "samples": 272,
+              "mean": 16.666176470588226,
+              "p50": 16.69999999999709,
+              "p95": 16.799999999995634,
+              "p99": 16.80000000000291,
+              "max": 16.900000000001455,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "cpuMs": {
+              "samples": 272,
+              "mean": 0.23639706259264665,
+              "p50": 0.20000004768371582,
+              "p95": 0.3999999761581421,
+              "p99": 0.6000000238418579,
+              "max": 0.9000000953674316,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "drawCalls": {
+              "samples": 272,
+              "mean": 51,
+              "p50": 51,
+              "p95": 51,
+              "p99": 51,
+              "max": 51,
+              "over33_333": 272,
+              "over50": 272
+            }
+          },
+          "active": {
+            "fps": 60.001039879374,
+            "frameMs": {
+              "samples": 577,
+              "mean": 16.66637781629116,
+              "p50": 16.69999999999709,
+              "p95": 16.80000000000291,
+              "p99": 16.80000000000291,
+              "max": 17,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "cpuMs": {
+              "samples": 577,
+              "mean": 2.181975733882633,
+              "p50": 0.7000000476837158,
+              "p95": 8.599999904632568,
+              "p99": 9.900000095367432,
+              "max": 11.700000047683716,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "drawCalls": {
+              "samples": 577,
+              "mean": 75.46447140381282,
+              "p50": 69,
+              "p95": 105,
+              "p99": 105,
+              "max": 106,
+              "over33_333": 577,
+              "over50": 577
+            }
+          },
+          "settled": {
+            "fps": 59.99822883457311,
+            "frameMs": {
+              "samples": 271,
+              "mean": 16.667158671586726,
+              "p50": 16.69999999999709,
+              "p95": 16.80000000000291,
+              "p99": 16.80000000000291,
+              "max": 16.89999999999418,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "cpuMs": {
+              "samples": 271,
+              "mean": 0.3029520291683859,
+              "p50": 0.2999999523162842,
+              "p95": 0.6000000238418579,
+              "p99": 0.7999999523162842,
+              "max": 0.8999999761581421,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "drawCalls": {
+              "samples": 271,
+              "mean": 72.02952029520296,
+              "p50": 72,
+              "p95": 72,
+              "p99": 73,
+              "max": 73,
+              "over33_333": 271,
+              "over50": 271
+            }
+          }
+        },
+        "cache": {
+          "uniqueTextures": 25,
+          "scopeRefCount": 1,
+          "softLimit": 48,
+          "activeRefEntries": 21,
+          "totalRefCount": 25,
+          "estimatedBytes": 83070976,
+          "peakEntries": 30,
+          "peakBytes": 83091456,
+          "hitCount": 165,
+          "missCount": 60,
+          "evictionCount": 0,
+          "deferredDisposalCount": 0,
+          "byBucket": {
+            "frontBase": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 35241984,
+              "peakEntries": 6,
+              "peakBytes": 35241984,
+              "hitCount": 32,
+              "missCount": 13,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "frontPlaque": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 35241984,
+              "peakEntries": 6,
+              "peakBytes": 35241984,
+              "hitCount": 32,
+              "missCount": 13,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "frontFallback": {
+              "entryCount": 0,
+              "activeRefEntries": 0,
+              "totalRefCount": 0,
+              "estimatedBytes": 0,
+              "peakEntries": 0,
+              "peakBytes": 0,
+              "hitCount": 0,
+              "missCount": 0,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "sideEdge": {
+              "entryCount": 1,
+              "activeRefEntries": 1,
+              "totalRefCount": 5,
+              "estimatedBytes": 4096,
+              "peakEntries": 6,
+              "peakBytes": 24576,
+              "hitCount": 37,
+              "missCount": 8,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "charBody": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 6291456,
+              "peakEntries": 6,
+              "peakBytes": 6291456,
+              "hitCount": 32,
+              "missCount": 13,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "charJoy": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 6291456,
+              "peakEntries": 6,
+              "peakBytes": 6291456,
+              "hitCount": 32,
+              "missCount": 13,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "charComposite": {
+              "entryCount": 0,
+              "activeRefEntries": 0,
+              "totalRefCount": 0,
+              "estimatedBytes": 0,
+              "peakEntries": 0,
+              "peakBytes": 0,
+              "hitCount": 0,
+              "missCount": 0,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            }
+          }
+        }
+      },
+      {
+        "mode": "minimal",
+        "stages": {
+          "sealed": {
+            "fps": 60.002214103841474,
+            "frameMs": {
+              "samples": 271,
+              "mean": 16.666051660516604,
+              "p50": 16.69999999999709,
+              "p95": 16.80000000000291,
+              "p99": 16.80000000000291,
+              "max": 17.29999999998836,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "cpuMs": {
+              "samples": 271,
+              "mean": 0.201107009310564,
+              "p50": 0.20000004768371582,
+              "p95": 0.30000007152557373,
+              "p99": 0.5999999046325684,
+              "max": 0.6999999284744263,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "drawCalls": {
+              "samples": 271,
+              "mean": 51,
+              "p50": 51,
+              "p95": 51,
+              "p99": 51,
+              "max": 51,
+              "over33_333": 271,
+              "over50": 271
+            }
+          },
+          "active": {
+            "fps": 60.0004159474243,
+            "frameMs": {
+              "samples": 577,
+              "mean": 16.66655112651645,
+              "p50": 16.69999999999709,
+              "p95": 16.80000000000291,
+              "p99": 16.80000000000291,
+              "max": 17,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "cpuMs": {
+              "samples": 577,
+              "mean": 1.5526863070046675,
+              "p50": 0.30000007152557373,
+              "p95": 7.700000047683716,
+              "p99": 9.5,
+              "max": 14.200000047683716,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "drawCalls": {
+              "samples": 577,
+              "mean": 71.46967071057192,
+              "p50": 66,
+              "p95": 97,
+              "p99": 97,
+              "max": 98,
+              "over33_333": 577,
+              "over50": 577
+            }
+          },
+          "settled": {
+            "fps": 59.99866669629556,
+            "frameMs": {
+              "samples": 270,
+              "mean": 16.66703703703706,
+              "p50": 16.69999999999709,
+              "p95": 16.80000000000291,
+              "p99": 16.80000000000291,
+              "max": 17.20000000001164,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "cpuMs": {
+              "samples": 270,
+              "mean": 0.2637037034387942,
+              "p50": 0.2999999523162842,
+              "p95": 0.3999999761581421,
+              "p99": 0.6000000238418579,
+              "max": 0.7000000476837158,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "drawCalls": {
+              "samples": 270,
+              "mean": 66,
+              "p50": 66,
+              "p95": 66,
+              "p99": 66,
+              "max": 66,
+              "over33_333": 270,
+              "over50": 270
+            }
+          }
+        },
+        "cache": {
+          "uniqueTextures": 30,
+          "scopeRefCount": 1,
+          "softLimit": 48,
+          "activeRefEntries": 25,
+          "totalRefCount": 25,
+          "estimatedBytes": 83091456,
+          "peakEntries": 30,
+          "peakBytes": 83091456,
+          "hitCount": 235,
+          "missCount": 90,
+          "evictionCount": 0,
+          "deferredDisposalCount": 0,
+          "byBucket": {
+            "frontBase": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 35241984,
+              "peakEntries": 6,
+              "peakBytes": 35241984,
+              "hitCount": 46,
+              "missCount": 19,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "frontPlaque": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 35241984,
+              "peakEntries": 6,
+              "peakBytes": 35241984,
+              "hitCount": 46,
+              "missCount": 19,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "frontFallback": {
+              "entryCount": 0,
+              "activeRefEntries": 0,
+              "totalRefCount": 0,
+              "estimatedBytes": 0,
+              "peakEntries": 0,
+              "peakBytes": 0,
+              "hitCount": 0,
+              "missCount": 0,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "sideEdge": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 24576,
+              "peakEntries": 6,
+              "peakBytes": 24576,
+              "hitCount": 51,
+              "missCount": 14,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "charBody": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 6291456,
+              "peakEntries": 6,
+              "peakBytes": 6291456,
+              "hitCount": 46,
+              "missCount": 19,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "charJoy": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 6291456,
+              "peakEntries": 6,
+              "peakBytes": 6291456,
+              "hitCount": 46,
+              "missCount": 19,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "charComposite": {
+              "entryCount": 0,
+              "activeRefEntries": 0,
+              "totalRefCount": 0,
+              "estimatedBytes": 0,
+              "peakEntries": 0,
+              "peakBytes": 0,
+              "hitCount": 0,
+              "missCount": 0,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            }
+          }
+        }
+      }
+    ],
+    "soak": [
+      {
+        "round": 1,
+        "heap": 42188810,
+        "textureBytes": 117979008,
+        "bufferBytes": 43747728,
+        "nodes": 172,
+        "cacheEntries": 30,
+        "cacheBytes": 83091456,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 2,
+        "heap": 42220006,
+        "textureBytes": 129726756,
+        "bufferBytes": 43747728,
+        "nodes": 172,
+        "cacheEntries": 32,
+        "cacheBytes": 94838784,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 3,
+        "heap": 42265781,
+        "textureBytes": 153216108,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 4,
+        "heap": 42336897,
+        "textureBytes": 153221328,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 5,
+        "heap": 42334781,
+        "textureBytes": 153221160,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 6,
+        "heap": 42379089,
+        "textureBytes": 153216108,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 7,
+        "heap": 42424225,
+        "textureBytes": 153220992,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 8,
+        "heap": 42463493,
+        "textureBytes": 153221412,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 9,
+        "heap": 42481145,
+        "textureBytes": 153216024,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 10,
+        "heap": 42500537,
+        "textureBytes": 153220740,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 11,
+        "heap": 42550393,
+        "textureBytes": 153221244,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 12,
+        "heap": 42607825,
+        "textureBytes": 153216024,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 13,
+        "heap": 42616869,
+        "textureBytes": 153221076,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 14,
+        "heap": 42624509,
+        "textureBytes": 153221328,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 15,
+        "heap": 42663981,
+        "textureBytes": 153216696,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 16,
+        "heap": 42680241,
+        "textureBytes": 153221916,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 17,
+        "heap": 42701261,
+        "textureBytes": 153221832,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 18,
+        "heap": 42682181,
+        "textureBytes": 153216696,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 19,
+        "heap": 42720005,
+        "textureBytes": 153221664,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 20,
+        "heap": 42704213,
+        "textureBytes": 153222588,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 21,
+        "heap": 42734745,
+        "textureBytes": 153217284,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 22,
+        "heap": 42750869,
+        "textureBytes": 153222504,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 23,
+        "heap": 42766769,
+        "textureBytes": 153222336,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 24,
+        "heap": 42778041,
+        "textureBytes": 153217200,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 25,
+        "heap": 42785421,
+        "textureBytes": 153222168,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 26,
+        "heap": 42803181,
+        "textureBytes": 153221916,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 27,
+        "heap": 42815077,
+        "textureBytes": 153216696,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 28,
+        "heap": 42829689,
+        "textureBytes": 153221916,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 29,
+        "heap": 42822153,
+        "textureBytes": 153221832,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 30,
+        "heap": 42833893,
+        "textureBytes": 153216696,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 31,
+        "heap": 42832241,
+        "textureBytes": 153222252,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 32,
+        "heap": 42859533,
+        "textureBytes": 153222588,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 33,
+        "heap": 42873783,
+        "textureBytes": 153217284,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 34,
+        "heap": 42895305,
+        "textureBytes": 153222420,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 35,
+        "heap": 42912669,
+        "textureBytes": 153222420,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 36,
+        "heap": 42931233,
+        "textureBytes": 153217284,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 37,
+        "heap": 42925697,
+        "textureBytes": 153222252,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 38,
+        "heap": 42933609,
+        "textureBytes": 153222588,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 39,
+        "heap": 42950781,
+        "textureBytes": 153217284,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 40,
+        "heap": 42947737,
+        "textureBytes": 153222504,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 41,
+        "heap": 42960001,
+        "textureBytes": 153222420,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 42,
+        "heap": 42999969,
+        "textureBytes": 153217200,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 43,
+        "heap": 43037861,
+        "textureBytes": 153221664,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 44,
+        "heap": 43059217,
+        "textureBytes": 153222000,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 45,
+        "heap": 43077873,
+        "textureBytes": 153216696,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 46,
+        "heap": 43113013,
+        "textureBytes": 153221916,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 47,
+        "heap": 43125709,
+        "textureBytes": 153220920,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 48,
+        "heap": 43142729,
+        "textureBytes": 153217284,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 49,
+        "heap": 43157597,
+        "textureBytes": 153222252,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 50,
+        "heap": 43161381,
+        "textureBytes": 153222588,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 51,
+        "heap": 43176501,
+        "textureBytes": 153217284,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 52,
+        "heap": 43179177,
+        "textureBytes": 153222504,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 53,
+        "heap": 43181893,
+        "textureBytes": 153222420,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 54,
+        "heap": 43190001,
+        "textureBytes": 153217284,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 55,
+        "heap": 43202177,
+        "textureBytes": 153222252,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 56,
+        "heap": 43246677,
+        "textureBytes": 153222588,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 57,
+        "heap": 43245817,
+        "textureBytes": 153217284,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 58,
+        "heap": 43256133,
+        "textureBytes": 153222504,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 59,
+        "heap": 43256773,
+        "textureBytes": 153222168,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 60,
+        "heap": 43266233,
+        "textureBytes": 153216696,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 61,
+        "heap": 43264725,
+        "textureBytes": 153221664,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 62,
+        "heap": 43266213,
+        "textureBytes": 153222000,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 63,
+        "heap": 43298741,
+        "textureBytes": 153216696,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 64,
+        "heap": 43300329,
+        "textureBytes": 153221244,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 65,
+        "heap": 43295513,
+        "textureBytes": 153222420,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 66,
+        "heap": 43305777,
+        "textureBytes": 153217284,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 67,
+        "heap": 43319745,
+        "textureBytes": 153222252,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 68,
+        "heap": 43324737,
+        "textureBytes": 153222588,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 69,
+        "heap": 43325577,
+        "textureBytes": 153217284,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 70,
+        "heap": 43331933,
+        "textureBytes": 153222504,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 71,
+        "heap": 43326981,
+        "textureBytes": 153222420,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 72,
+        "heap": 43355281,
+        "textureBytes": 153217284,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 73,
+        "heap": 43371313,
+        "textureBytes": 153222252,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 74,
+        "heap": 43377693,
+        "textureBytes": 153222588,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 75,
+        "heap": 43379077,
+        "textureBytes": 153217284,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 76,
+        "heap": 43383101,
+        "textureBytes": 153222420,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 77,
+        "heap": 43382833,
+        "textureBytes": 153222420,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 78,
+        "heap": 43397693,
+        "textureBytes": 153216696,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 79,
+        "heap": 43399601,
+        "textureBytes": 153221664,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 80,
+        "heap": 43390989,
+        "textureBytes": 153222000,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 81,
+        "heap": 43386593,
+        "textureBytes": 153216696,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 82,
+        "heap": 43397449,
+        "textureBytes": 153221916,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 83,
+        "heap": 43389101,
+        "textureBytes": 153222420,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 84,
+        "heap": 43391561,
+        "textureBytes": 153217284,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 85,
+        "heap": 43400421,
+        "textureBytes": 153222252,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 86,
+        "heap": 43392149,
+        "textureBytes": 153222588,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 87,
+        "heap": 43409069,
+        "textureBytes": 153217284,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 88,
+        "heap": 43410977,
+        "textureBytes": 153222504,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 89,
+        "heap": 43420593,
+        "textureBytes": 153222420,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 90,
+        "heap": 43445465,
+        "textureBytes": 153217284,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 91,
+        "heap": 43445769,
+        "textureBytes": 153222168,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 92,
+        "heap": 43447053,
+        "textureBytes": 153222588,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 93,
+        "heap": 43456897,
+        "textureBytes": 153217284,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 94,
+        "heap": 43507089,
+        "textureBytes": 153222420,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 95,
+        "heap": 43532001,
+        "textureBytes": 153221832,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 96,
+        "heap": 43539321,
+        "textureBytes": 153216696,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 97,
+        "heap": 43187098,
+        "textureBytes": 153221664,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 98,
+        "heap": 43203342,
+        "textureBytes": 153222000,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 99,
+        "heap": 43194130,
+        "textureBytes": 153216024,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      },
+      {
+        "round": 100,
+        "heap": 43203870,
+        "textureBytes": 153222504,
+        "bufferBytes": 43747984,
+        "nodes": 172,
+        "cacheEntries": 36,
+        "cacheBytes": 118333440,
+        "refs": 25,
+        "provider": {
+          "borrowedEffectCount": 11,
+          "borrowedTextureCount": 6,
+          "inflightCount": 0,
+          "hostProvidedEffectCount": 0,
+          "hostProvidedTextureCount": 18
+        },
+        "voices": 0
+      }
+    ],
+    "lifecycle": [
+      "pause-resume",
+      "cancel",
+      "disable-enable",
+      "dispose-playing",
+      "dispose-completed"
+    ]
+  },
+  "mobile": {
+    "status": "PASS",
+    "soakSource": "mobile.json",
+    "environment": {
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+      "viewport": [
+        390,
+        844,
+        2
+      ],
+      "renderer": "ANGLE (NVIDIA, NVIDIA GeForce GTX 1060 6GB (0x00001C03) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "vendor": "Google Inc. (NVIDIA)",
+      "hardwareConcurrency": 12,
+      "deviceMemory": 32,
+      "canvas": [
+        780,
+        1688
+      ],
+      "visibility": "visible"
+    },
+    "modes": [
+      {
+        "mode": "default",
+        "stages": {
+          "sealed": {
+            "fps": 59.99999999999999,
+            "frameMs": {
+              "samples": 270,
+              "mean": 16.666666666666668,
+              "p50": 16.69999999999891,
+              "p95": 16.799999999999272,
+              "p99": 16.80000000000291,
+              "max": 16.80000000000291,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "cpuMs": {
+              "samples": 270,
+              "mean": 0.24814815256330702,
+              "p50": 0.20000004768371582,
+              "p95": 0.3999999761581421,
+              "p99": 0.5,
+              "max": 0.6000000238418579,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "drawCalls": {
+              "samples": 270,
+              "mean": 51,
+              "p50": 51,
+              "p95": 51,
+              "p99": 51,
+              "max": 51,
+              "over33_333": 270,
+              "over50": 270
+            }
+          },
+          "active": {
+            "fps": 58.020833333333336,
+            "frameMs": {
+              "samples": 557,
+              "mean": 17.235188509874327,
+              "p50": 16.69999999999891,
+              "p95": 16.799999999999272,
+              "p99": 16.899999999997817,
+              "max": 266.6999999999989,
+              "over33_333": 2,
+              "over50": 2
+            },
+            "cpuMs": {
+              "samples": 557,
+              "mean": 2.37594254954285,
+              "p50": 0.8999999761581421,
+              "p95": 8.100000023841858,
+              "p99": 9.900000095367432,
+              "max": 20,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "drawCalls": {
+              "samples": 557,
+              "mean": 67.65529622980252,
+              "p50": 66,
+              "p95": 97,
+              "p99": 105,
+              "max": 106,
+              "over33_333": 557,
+              "over50": 557
+            }
+          },
+          "settled": {
+            "fps": 60.000885621927964,
+            "frameMs": {
+              "samples": 271,
+              "mean": 16.66642066420665,
+              "p50": 16.69999999999891,
+              "p95": 16.799999999999272,
+              "p99": 16.80000000000291,
+              "max": 16.80000000000291,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "cpuMs": {
+              "samples": 271,
+              "mean": 0.3405904096870845,
+              "p50": 0.30000007152557373,
+              "p95": 0.6000000238418579,
+              "p99": 0.8999999761581421,
+              "max": 1.600000023841858,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "drawCalls": {
+              "samples": 271,
+              "mean": 72.05166051660517,
+              "p50": 72,
+              "p95": 72,
+              "p99": 73,
+              "max": 73,
+              "over33_333": 271,
+              "over50": 271
+            }
+          }
+        },
+        "cache": {
+          "uniqueTextures": 30,
+          "scopeRefCount": 1,
+          "softLimit": 48,
+          "activeRefEntries": 25,
+          "totalRefCount": 25,
+          "estimatedBytes": 83091456,
+          "peakEntries": 30,
+          "peakBytes": 83091456,
+          "hitCount": 90,
+          "missCount": 35,
+          "evictionCount": 0,
+          "deferredDisposalCount": 0,
+          "byBucket": {
+            "frontBase": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 35241984,
+              "peakEntries": 6,
+              "peakBytes": 35241984,
+              "hitCount": 18,
+              "missCount": 7,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "frontPlaque": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 35241984,
+              "peakEntries": 6,
+              "peakBytes": 35241984,
+              "hitCount": 18,
+              "missCount": 7,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "frontFallback": {
+              "entryCount": 0,
+              "activeRefEntries": 0,
+              "totalRefCount": 0,
+              "estimatedBytes": 0,
+              "peakEntries": 0,
+              "peakBytes": 0,
+              "hitCount": 0,
+              "missCount": 0,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "sideEdge": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 24576,
+              "peakEntries": 6,
+              "peakBytes": 24576,
+              "hitCount": 18,
+              "missCount": 7,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "charBody": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 6291456,
+              "peakEntries": 6,
+              "peakBytes": 6291456,
+              "hitCount": 18,
+              "missCount": 7,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "charJoy": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 6291456,
+              "peakEntries": 6,
+              "peakBytes": 6291456,
+              "hitCount": 18,
+              "missCount": 7,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "charComposite": {
+              "entryCount": 0,
+              "activeRefEntries": 0,
+              "totalRefCount": 0,
+              "estimatedBytes": 0,
+              "peakEntries": 0,
+              "peakBytes": 0,
+              "hitCount": 0,
+              "missCount": 0,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            }
+          }
+        }
+      },
+      {
+        "mode": "custom",
+        "stages": {
+          "sealed": {
+            "fps": 60.00176475778703,
+            "frameMs": {
+              "samples": 272,
+              "mean": 16.666176470588226,
+              "p50": 16.69999999999709,
+              "p95": 16.799999999995634,
+              "p99": 16.80000000000291,
+              "max": 16.900000000001455,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "cpuMs": {
+              "samples": 272,
+              "mean": 0.19926470123669682,
+              "p50": 0.19999992847442627,
+              "p95": 0.3999999761581421,
+              "p99": 0.5,
+              "max": 0.6999999284744263,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "drawCalls": {
+              "samples": 272,
+              "mean": 51,
+              "p50": 51,
+              "p95": 51,
+              "p99": 51,
+              "max": 51,
+              "over33_333": 272,
+              "over50": 272
+            }
+          },
+          "active": {
+            "fps": 59.99916812245235,
+            "frameMs": {
+              "samples": 577,
+              "mean": 16.666897746967077,
+              "p50": 16.69999999999709,
+              "p95": 16.80000000000291,
+              "p99": 16.89999999999418,
+              "max": 17,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "cpuMs": {
+              "samples": 577,
+              "mean": 2.2774696684792715,
+              "p50": 0.8999999761581421,
+              "p95": 8.299999952316284,
+              "p99": 10,
+              "max": 17.299999952316284,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "drawCalls": {
+              "samples": 577,
+              "mean": 67.62738301559791,
+              "p50": 69,
+              "p95": 94,
+              "p99": 105,
+              "max": 106,
+              "over33_333": 577,
+              "over50": 577
+            }
+          },
+          "settled": {
+            "fps": 59.999557198839895,
+            "frameMs": {
+              "samples": 271,
+              "mean": 16.66678966789667,
+              "p50": 16.69999999999709,
+              "p95": 16.80000000000291,
+              "p99": 16.80000000000291,
+              "max": 16.900000000001455,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "cpuMs": {
+              "samples": 271,
+              "mean": 0.2623616201851201,
+              "p50": 0.20000004768371582,
+              "p95": 0.5999999046325684,
+              "p99": 0.8999999761581421,
+              "max": 1,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "drawCalls": {
+              "samples": 271,
+              "mean": 72.02214022140221,
+              "p50": 72,
+              "p95": 72,
+              "p99": 73,
+              "max": 73,
+              "over33_333": 271,
+              "over50": 271
+            }
+          }
+        },
+        "cache": {
+          "uniqueTextures": 25,
+          "scopeRefCount": 1,
+          "softLimit": 48,
+          "activeRefEntries": 21,
+          "totalRefCount": 25,
+          "estimatedBytes": 83070976,
+          "peakEntries": 30,
+          "peakBytes": 83091456,
+          "hitCount": 165,
+          "missCount": 60,
+          "evictionCount": 0,
+          "deferredDisposalCount": 0,
+          "byBucket": {
+            "frontBase": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 35241984,
+              "peakEntries": 6,
+              "peakBytes": 35241984,
+              "hitCount": 32,
+              "missCount": 13,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "frontPlaque": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 35241984,
+              "peakEntries": 6,
+              "peakBytes": 35241984,
+              "hitCount": 32,
+              "missCount": 13,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "frontFallback": {
+              "entryCount": 0,
+              "activeRefEntries": 0,
+              "totalRefCount": 0,
+              "estimatedBytes": 0,
+              "peakEntries": 0,
+              "peakBytes": 0,
+              "hitCount": 0,
+              "missCount": 0,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "sideEdge": {
+              "entryCount": 1,
+              "activeRefEntries": 1,
+              "totalRefCount": 5,
+              "estimatedBytes": 4096,
+              "peakEntries": 6,
+              "peakBytes": 24576,
+              "hitCount": 37,
+              "missCount": 8,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "charBody": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 6291456,
+              "peakEntries": 6,
+              "peakBytes": 6291456,
+              "hitCount": 32,
+              "missCount": 13,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "charJoy": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 6291456,
+              "peakEntries": 6,
+              "peakBytes": 6291456,
+              "hitCount": 32,
+              "missCount": 13,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "charComposite": {
+              "entryCount": 0,
+              "activeRefEntries": 0,
+              "totalRefCount": 0,
+              "estimatedBytes": 0,
+              "peakEntries": 0,
+              "peakBytes": 0,
+              "hitCount": 0,
+              "missCount": 0,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            }
+          }
+        }
+      },
+      {
+        "mode": "minimal",
+        "stages": {
+          "sealed": {
+            "fps": 59.999557198839895,
+            "frameMs": {
+              "samples": 271,
+              "mean": 16.66678966789667,
+              "p50": 16.69999999999709,
+              "p95": 16.80000000000291,
+              "p99": 16.80000000000291,
+              "max": 16.900000000001455,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "cpuMs": {
+              "samples": 271,
+              "mean": 0.1940959397277269,
+              "p50": 0.20000004768371582,
+              "p95": 0.30000007152557373,
+              "p99": 0.5,
+              "max": 0.6000000238418579,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "drawCalls": {
+              "samples": 271,
+              "mean": 51,
+              "p50": 51,
+              "p95": 51,
+              "p99": 51,
+              "max": 51,
+              "over33_333": 271,
+              "over50": 271
+            }
+          },
+          "active": {
+            "fps": 59.999792028450486,
+            "frameMs": {
+              "samples": 577,
+              "mean": 16.666724436741774,
+              "p50": 16.69999999999709,
+              "p95": 16.80000000000291,
+              "p99": 16.80000000000291,
+              "max": 17.10000000000582,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "cpuMs": {
+              "samples": 577,
+              "mean": 1.8580589261377292,
+              "p50": 0.30000007152557373,
+              "p95": 7.899999976158142,
+              "p99": 10.899999976158142,
+              "max": 18.299999952316284,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "drawCalls": {
+              "samples": 577,
+              "mean": 63.49220103986135,
+              "p50": 61,
+              "p95": 86,
+              "p99": 97,
+              "max": 98,
+              "over33_333": 577,
+              "over50": 577
+            }
+          },
+          "settled": {
+            "fps": 59.9995571988397,
+            "frameMs": {
+              "samples": 271,
+              "mean": 16.666789667896722,
+              "p50": 16.69999999999709,
+              "p95": 16.80000000000291,
+              "p99": 16.80000000000291,
+              "max": 16.89999999999418,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "cpuMs": {
+              "samples": 271,
+              "mean": 0.26457564505263886,
+              "p50": 0.20000004768371582,
+              "p95": 0.6000000238418579,
+              "p99": 0.8000000715255737,
+              "max": 1,
+              "over33_333": 0,
+              "over50": 0
+            },
+            "drawCalls": {
+              "samples": 271,
+              "mean": 66,
+              "p50": 66,
+              "p95": 66,
+              "p99": 66,
+              "max": 66,
+              "over33_333": 271,
+              "over50": 271
+            }
+          }
+        },
+        "cache": {
+          "uniqueTextures": 30,
+          "scopeRefCount": 1,
+          "softLimit": 48,
+          "activeRefEntries": 25,
+          "totalRefCount": 25,
+          "estimatedBytes": 83091456,
+          "peakEntries": 30,
+          "peakBytes": 83091456,
+          "hitCount": 235,
+          "missCount": 90,
+          "evictionCount": 0,
+          "deferredDisposalCount": 0,
+          "byBucket": {
+            "frontBase": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 35241984,
+              "peakEntries": 6,
+              "peakBytes": 35241984,
+              "hitCount": 46,
+              "missCount": 19,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "frontPlaque": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 35241984,
+              "peakEntries": 6,
+              "peakBytes": 35241984,
+              "hitCount": 46,
+              "missCount": 19,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "frontFallback": {
+              "entryCount": 0,
+              "activeRefEntries": 0,
+              "totalRefCount": 0,
+              "estimatedBytes": 0,
+              "peakEntries": 0,
+              "peakBytes": 0,
+              "hitCount": 0,
+              "missCount": 0,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "sideEdge": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 24576,
+              "peakEntries": 6,
+              "peakBytes": 24576,
+              "hitCount": 51,
+              "missCount": 14,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "charBody": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 6291456,
+              "peakEntries": 6,
+              "peakBytes": 6291456,
+              "hitCount": 46,
+              "missCount": 19,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "charJoy": {
+              "entryCount": 6,
+              "activeRefEntries": 5,
+              "totalRefCount": 5,
+              "estimatedBytes": 6291456,
+              "peakEntries": 6,
+              "peakBytes": 6291456,
+              "hitCount": 46,
+              "missCount": 19,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            },
+            "charComposite": {
+              "entryCount": 0,
+              "activeRefEntries": 0,
+              "totalRefCount": 0,
+              "estimatedBytes": 0,
+              "peakEntries": 0,
+              "peakBytes": 0,
+              "hitCount": 0,
+              "missCount": 0,
+              "evictionCount": 0,
+              "deferredDisposalCount": 0,
+              "maxEntries": 48
+            }
+          }
+        }
+      }
+    ],
+    "soak": [],
+    "lifecycle": [
+      "pause-resume",
+      "cancel",
+      "disable-enable",
+      "dispose-playing",
+      "dispose-completed"
+    ]
+  }
+}

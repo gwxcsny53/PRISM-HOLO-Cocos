@@ -1,0 +1,26 @@
+{
+  "gpu": [
+    {
+      "Name": "GameViewer Virtual Display Adapter",
+      "DriverVersion": "15.6.5.199"
+    },
+    {
+      "Name": "NVIDIA GeForce GTX 1060 6GB",
+      "DriverVersion": "32.0.15.6094"
+    }
+  ],
+  "node": "v26.13.0",
+  "date": "2026-12-09",
+  "cpu": {
+    "Name": "12th Gen Intel(R) Core(TM) i5-12400F",
+    "NumberOfCores": 6,
+    "NumberOfLogicalProcessors": 12
+  },
+  "engine": "Cocos Creator 3.8.8",
+  "os": {
+    "Caption": "Microsoft Windows 11 家庭版",
+    "Version": "10.0.26300",
+    "TotalVisibleMemorySize": 33392556
+  },
+  "baseline": "34a855dbaa845f34e078780ba66773a5e56cd104"
+}

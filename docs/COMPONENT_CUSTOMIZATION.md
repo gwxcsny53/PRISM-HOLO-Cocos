@@ -133,13 +133,13 @@
 ## 3. 美术资产制作、UV 规范与对齐指南
 
 1. **卡包正面/背面整图（`pack.mode = 'artwork'`）**：
-   - **渲染纹理尺寸**：内部 Canvas 合成底板为 `512 × 740`（比例接近 1 : 1.445），垂直方向顶部约 `7.5%` 与底部约 `7.5%` 为压边封口区（`topSealArtworkPath` / `bottomSealArtworkPath`）。
+   - **渲染纹理尺寸**：内部 Canvas 合成底板为 `1024 × 1484`（比例接近 1 : 1.449），垂直方向顶部约 `7.5%` 与底部约 `7.5%` 为压边封口区（`topSealArtworkPath` / `bottomSealArtworkPath`）。
    - **裁剪模式**：`artworkFit: 'cover'` 按居中等比铺满并裁剪超界部分；`'stretch'` 直接拉伸填充。建议主视觉角色或徽章留居中安全区（Y 在 `18%~82%`），避免被上下封条压边或撕裂波浪截断。
 2. **自定义卡包吉祥物（`pack.mascot`）**：
    - `mode: 'custom'` 时可传 `imagePath` 与受击图 `ouchImagePath`（如闭眼流汗/惊愕态）。
    - 若开启 `rigged: true`，请保证贴图在归一化坐标 `[0..100, 0..100]` 下眼嘴中心与 `rig`（`eyeLeft`, `eyeRight`, `mouth`, `sweat`）吻合；若贴图已自带完稿五官，应设 `rigged: false`，着色器将自动跳过动态瞳孔/痛嘴覆写。
 3. **卡背与牌框叠层（`card.back` / `card.frame`）**：
-   - 卡背程序化画布 `512 × 716`，与正面 `5:7` 圆角裁切对齐；`card.back.crestPath` 若覆盖默认菱形星芒徽章，建议提供中心透明背景 PNG（如 `160 × 160`）；不需中心徽章时设 `showCrest: false`。
+   - 卡背程序化画布 `1024 × 1434`，与正面 `5:7` 圆角裁切对齐；`card.back.crestPath` 若覆盖默认菱形星芒徽章，建议提供中心透明背景 PNG（如 `160 × 160`）；不需中心徽章时设 `showCrest: false`。
    - `card.frame.overlayPath` 适合放置透明中空的角花、边框铆钉或品牌纹章；默认 `applyOverlayToFullArt: false` 会自动避开 Full-Art 全画卡牌，防止遮挡全画构图。
 4. **舞台背景贴图（`hud.stage.backgroundImagePath`）**：
    - 组件内部在 Canvas 上以 `cover` 或 `stretch` 重采样绘制一份内部拷贝，绝不销毁或修改宿主传入的 `Texture2D` 实例；未传贴图且 `backgroundTopColor`/`backgroundBottomColor` 保持默认值时，严格输出 S4.1 经典祖母绿舞台光晕。

@@ -1,0 +1,13 @@
+desktop default: 3 complete flows
+desktop custom: 3 complete flows
+desktop minimal: 3 complete flows
+node:internal/modules/run_main:111
+    triggerUncaughtException(
+    ^
+
+Error: Timed out waiting for spreadReady
+    at waitUntilSpreadReady (file:///F:/proj/PRISM-HOLO-Cocos/tests/performance/browser-helper.mjs:237:9)
+    at async complete (file:///F:/proj/PRISM-HOLO-Cocos/tests/performance/measure-s51.mjs:74:5)
+    at async file:///F:/proj/PRISM-HOLO-Cocos/tests/performance/measure-s51.mjs:120:28
+
+Node.js v26.13.0

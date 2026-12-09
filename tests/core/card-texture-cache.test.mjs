@@ -118,4 +118,22 @@ function makeCache(maxEntries = 3) {
     assert.equal(cache.getStats().entryCount, 0);
 }
 
+// 4. Final shutdown disposes BOTH current and retired entries, exactly once.
+{
+    const { cache, disposed, makeTex } = makeCache(4);
+    const retired = cache.acquire('A', 100, makeTex('A_old'));
+    cache.invalidate('A');
+    const current = cache.acquire('A', 200, makeTex('A_new'));
+    const other = cache.acquire('B', 300, makeTex('B'));
+    cache.clearAll();
+    assert.equal(retired.value.destroyed, true);
+    assert.equal(current.value.destroyed, true);
+    assert.equal(other.value.destroyed, true);
+    assert.deepEqual(disposed.map(d => d.id).sort(), [retired.value.id, current.value.id, other.value.id].sort());
+    assert.equal(cache.getStats().entryCount, 0);
+    assert.equal(cache.getStats().estimatedBytes, 0);
+    cache.clearAll();
+    assert.equal(disposed.length, 3, 'second shutdown must not dispose anything twice');
+}
+
 console.log('card-texture-cache.test.mjs: ALL PASS');

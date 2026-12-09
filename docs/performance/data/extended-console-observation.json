@@ -1,0 +1,8 @@
+[
+  {
+    "type": "timeEnd",
+    "args": [
+      "LoadScene db://assets/scenes/OpeningHostDemo.scene: 17.97998046875 ms"
+    ]
+  }
+]

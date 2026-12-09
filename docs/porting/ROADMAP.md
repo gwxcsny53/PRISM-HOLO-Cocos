@@ -17,10 +17,11 @@
 - S2.4.4（程序化 Web Audio 音效系统）：PASS — 已完成纯 TS 音频数学与事件路由核心（`AudioSfxMath.ts` / `AudioEventTypes.ts` / `CardSpreadController.onCardHoverChanged`）、Web Audio 实时合成器与单 Context / 48 路并发声部回收（`ProceduralAudioManager.ts`）、`PackOpeningController` 全部 14 项 SFX 接入与右上角静音开关/Debug Dock 第 6 排音频控制，全量 22 套核心单测（`TOTAL=22 FAILED=0`）、双 Web 构建（`EXIT=36`）及 Chromium 实机/10 轮 Soak 验证（`VERIFY_S244_OK`），且人工听感验收已由用户确认通过，S2 整体功能验收已完成（见 `docs/reports/PRISM-S2.4.4-report.md`）。
 - S3.1（完整卡牌数据与配置体系）：PASS（已获用户验收基线，后续集成进 S4.1） — 已完成 12 张完整卡池（`CARD_POOL`）与严格目录查询/校验（`CardCatalog`）、完整画窗图层、6 张新增 MIT 角色资源与绑定、引用计数 LRU 纹理缓存（`CardTextureCache`）与双 Web 实机验证（见 `docs/reports/PRISM-S3.1-report.md`）。
 - S4.1（可复用卡包开启表现组件抽离与宿主集成验证）：PASS（用户人工验收 16/16 PASS，`COMP-A22: PASS`） — 产品定位正式收口为独立、可嵌入宿主游戏的可复用全屏模态开包表现组件（`PrismPackOpeningComponent` + `assets/prefabs/PrismPackOpening.prefab`）；核心与生产适配器零抽卡/保底/图鉴/收藏/持久化/`demo/` 依赖；交付 `OpeningHostDemo.scene` 宿主验证台、全量 28 套核心单测（`28/28` PASS）、6 组 Creator 3.8.8 CLI 构建（`EXIT=36`）、18 项无头 Chrome 宿主与组件验收场景及 10 轮/5 轮 Soak 验证（`VERIFY_S41_OK`），及 `docs/COMPONENT_QUICK_START.md`、`docs/COMPONENT_API.md`（含 S4.3 迁移清单）（见 `docs/reports/PRISM-S4.1-report.md`）。
-- S4.2（组件配置与自定义能力）：PASS（等待用户最终人工视觉与体验验收 `CFG-A25: WAITING_USER`） — 已完成 `OpeningPresentationConfig` 强类型配置、严格校验（`INVALID_CONFIG`）与双预设（`PRISM_DEFAULT_PRESENTATION` / `MINIMAL_OPENING_PRESENTATION`）；卡包正背/上下压边/程序化 Logo/自定义吉祥物（自定义五官、`rigged:false`、`hidden`）、卡背/中心徽章/牌框叠层/全画过滤与 3 级联全息调色板；9 项特效与舞台背景/横幅独立控制；外部 `audioSink`/`audioSinkFactory` 熔断隔离与 `hostInput` 生命周期暂停保护；`tap-to-open` 与 `autoReveal`（`common-none`/`none`/`all`）交互；新增 `VerdantRelicTheme.ts` 完整程序化主题示例、全量 31 套核心单测（`38/38` PASS）、6 组 Creator 3.8.8 Web 构建（`EXIT=36`）、桌面/移动定制及 10+5 轮 Soak 无头实机验证（`VERIFY_S42_OK`）及 `docs/COMPONENT_CUSTOMIZATION.md`（见 `docs/reports/PRISM-S4.2-report.md`）。
+- S4.2（组件配置与自定义能力）：PASS（用户于 2026-12-08 确认人工验收通过；历史报告保留交付时状态） — 已完成 `OpeningPresentationConfig` 强类型配置、严格校验（`INVALID_CONFIG`）与双预设（`PRISM_DEFAULT_PRESENTATION` / `MINIMAL_OPENING_PRESENTATION`）；卡包正背/上下压边/程序化 Logo/自定义吉祥物（自定义五官、`rigged:false`、`hidden`）、卡背/中心徽章/牌框叠层/全画过滤与 3 级联全息调色板；9 项特效与舞台背景/横幅独立控制；外部 `audioSink`/`audioSinkFactory` 熔断隔离与 `hostInput` 生命周期暂停保护；`tap-to-open` 与 `autoReveal`（`common-none`/`none`/`all`）交互；新增 `VerdantRelicTheme.ts` 完整程序化主题示例、全量 31 套核心单测（`38/38` PASS）、6 组 Creator 3.8.8 Web 构建（`EXIT=36`）、桌面/移动定制及 10+5 轮 Soak 无头实机验证（`VERIFY_S42_OK`）及 `docs/COMPONENT_CUSTOMIZATION.md`（见 `docs/reports/PRISM-S4.2-report.md`）。
 - 后续阶段规划（本阶段结束后停止，不自动推进）：
-  - S4.3：跨项目/第三方宿主工程组件迁移验证（依赖清单见 `docs/COMPONENT_API.md`）；
-  - S5：平台、真机和性能深度验证。
+  - S4.3：PASS（用户于 2026-12-09 确认独立工程迁移整体人工验收通过；见 [S4.3 验收记录](https://app.notion.com/p/43198a4c29e6810eb503d0fb5e902d8d)）。
+  - S5.1：自动化交付完成，待用户人工验收（2026-12-09）；完成三配置性能基线和预算，修复 Creator Web 迭代器展开导致的缓存纹理释放遗漏；38/38 核心回归、双 Web 构建、修复后 100 轮连续开包及生命周期验证通过。首触长帧仍保留，见 `docs/reports/PRISM-S5.1-report.md`。
+  - S5.2：物理真机和浏览器兼容专项（后续规划，尚未批准执行）。
   - S6：回归、最终素材合规与交接；Demo / 抽卡 / 图鉴保留为测试验证台，不并入组件核心。
 
-详细风险和原验收计划见原仓库 S0.3–S0.5；本任务在 S4.2 交付后停止，不自动启动下一阶段。参考媒体仅本地保留，不提交含原品牌的素材。
+详细风险和原验收计划见原仓库 S0.3–S0.5；当前任务在 S5.1 交付后停止，不自动启动 S5.2。参考媒体仅本地保留，不提交含原品牌的素材。

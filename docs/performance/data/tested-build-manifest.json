@@ -1,0 +1,72 @@
+[
+  {
+    "target": "desktop",
+    "file": "build/web-desktop-host/src/effect.bin",
+    "sha256": "b0d92f8307e3109abe8af8a863d68feb58cf4f49cf000b1d48fbb3dc3ad45556"
+  },
+  {
+    "target": "desktop",
+    "file": "build/web-desktop-host/src/import-map.json",
+    "sha256": "2be73d8f2e7e1d814627714ace691b6e1a9d445c779426a224e7f3685f0fa278"
+  },
+  {
+    "target": "desktop",
+    "file": "build/web-desktop-host/src/polyfills.bundle.js",
+    "sha256": "f1e4ced3322168d6b9915e782e4c1cf1055d75f66f2b38e7fcd60f48cf89082b"
+  },
+  {
+    "target": "desktop",
+    "file": "build/web-desktop-host/src/settings.json",
+    "sha256": "12317e81c7b0451cb69bb21a9eb480dc43b4ba9777fbeed95d295c7921e56f41"
+  },
+  {
+    "target": "desktop",
+    "file": "build/web-desktop-host/src/system.bundle.js",
+    "sha256": "90f192f3b04f7fcb5bba9c15745cdd1a798d9b855f752c5ee7e48bb526dd543d"
+  },
+  {
+    "target": "desktop",
+    "file": "build/web-desktop-host/assets/main/config.json",
+    "sha256": "e0fd7c78336463110735976e1133d864fbafaa71e73ad78aafbccdcf0183ffa9"
+  },
+  {
+    "target": "desktop",
+    "file": "build/web-desktop-host/assets/main/index.js",
+    "sha256": "63234f6b4b020b65de5763b6d00347bac6376b5310af90ade1e7b8973858c79d"
+  },
+  {
+    "target": "mobile",
+    "file": "build/web-mobile-host/src/effect.bin",
+    "sha256": "b0d92f8307e3109abe8af8a863d68feb58cf4f49cf000b1d48fbb3dc3ad45556"
+  },
+  {
+    "target": "mobile",
+    "file": "build/web-mobile-host/src/import-map.json",
+    "sha256": "2be73d8f2e7e1d814627714ace691b6e1a9d445c779426a224e7f3685f0fa278"
+  },
+  {
+    "target": "mobile",
+    "file": "build/web-mobile-host/src/polyfills.bundle.js",
+    "sha256": "f1e4ced3322168d6b9915e782e4c1cf1055d75f66f2b38e7fcd60f48cf89082b"
+  },
+  {
+    "target": "mobile",
+    "file": "build/web-mobile-host/src/settings.json",
+    "sha256": "131d62afc8ae9d34a1978c90b3a5a857adfe2883803ee1ac2496a02d6693fa17"
+  },
+  {
+    "target": "mobile",
+    "file": "build/web-mobile-host/src/system.bundle.js",
+    "sha256": "90f192f3b04f7fcb5bba9c15745cdd1a798d9b855f752c5ee7e48bb526dd543d"
+  },
+  {
+    "target": "mobile",
+    "file": "build/web-mobile-host/assets/main/config.json",
+    "sha256": "e0fd7c78336463110735976e1133d864fbafaa71e73ad78aafbccdcf0183ffa9"
+  },
+  {
+    "target": "mobile",
+    "file": "build/web-mobile-host/assets/main/index.js",
+    "sha256": "63234f6b4b020b65de5763b6d00347bac6376b5310af90ade1e7b8973858c79d"
+  }
+]

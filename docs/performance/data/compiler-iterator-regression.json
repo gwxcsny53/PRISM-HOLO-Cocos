@@ -1,0 +1,6 @@
+{
+  "baselineHead": "34a855dbaa845f34e078780ba66773a5e56cd104",
+  "beforeObserved": "clearAll=function(){var e=[].concat(this.entries.values(),this.retiredEntries.values());this.entries.clear(),this.retiredEntries.clear(),this.estimatedBytes=0;for(var i,s=t(e);!(i=s()).done;){var r=i.value;this.disposeEntry(r)}}",
+  "afterObserved": "clearAll=function(){for(var e,i=Array.from(this.entries.values()),s=t(this.retiredEntries.values());!(e=s()).done;){var r=e.value;i.push(r)}this.entries.clear(),this.retiredEntries.clear(),this.estimatedBytes=0;for(var n=0,a=i;n<a.length;n++){var h=a[n];this.disposeEntry(h)}}",
+  "note": "Before snippet captured from actual initial Creator 3.8.8 Web Desktop bundle; see pre-fix build manifest for hash. After snippet read from rebuilt bundle."
+}

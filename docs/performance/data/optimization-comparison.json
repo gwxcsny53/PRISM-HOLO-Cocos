@@ -1,0 +1,22 @@
+{
+  "metric": "Cocos GFX device allocated texture bytes after dispose; not actual GPU memory",
+  "before": [
+    288557932,
+    302406028,
+    316252924,
+    330101416,
+    343949516
+  ],
+  "after": [
+    11606892,
+    11606412,
+    11604732,
+    11604732,
+    11604172
+  ],
+  "beforeDelta": 55391584,
+  "afterDelta": -2720,
+  "beforeAverageGrowthPerRebuild": 13847896,
+  "all110CachedTexturesDestroyedExactlyOnce": true,
+  "source": "pre-fix-resource-audit.json / resource-audit.json"
+}

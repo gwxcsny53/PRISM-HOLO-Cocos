@@ -1,0 +1,2 @@
+# Preserve generated evidence logs, including Creator's original line endings.
+docs/performance/data/*.log -text -whitespace

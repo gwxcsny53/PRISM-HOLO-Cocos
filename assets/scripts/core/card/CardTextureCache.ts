@@ -223,7 +223,12 @@ export class CardTextureCache<T> {
 
     /** Disposes every cached and retired entry (used on final shared-scope shutdown). */
     public clearAll(): void {
-        const all: CacheEntry<T>[] = [...this.entries.values(), ...this.retiredEntries.values()];
+        // Creator 3.8.8's Web transform lowers iterable spread to Array.concat,
+        // which leaves Map/Set iterators unexpanded and skips texture disposal.
+        const all = Array.from(this.entries.values());
+        for (const entry of this.retiredEntries.values()) {
+            all.push(entry);
+        }
         this.entries.clear();
         this.retiredEntries.clear();
         this.estimatedBytes = 0;

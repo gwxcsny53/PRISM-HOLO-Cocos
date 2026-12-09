@@ -1,0 +1,49 @@
+[Error: EPERM: operation not permitted, open 'F:\proj\PRISM-HOLO-Cocos\temp\logs\project.log'] {
+  errno: -4048,
+  code: 'EPERM',
+  syscall: 'open',
+  path: 'F:\\proj\\PRISM-HOLO-Cocos\\temp\\logs\\project.log'
+}
+[31516:1209/141238.385:ERROR:cache_util_win.cc(20)] Unable to move the cache: 拒绝访问。 (0x5)
+[31516:1209/141238.385:ERROR:cache_util_win.cc(20)] Unable to move the cache: 拒绝访问。 (0x5)
+[31516:1209/141238.385:ERROR:cache_util_win.cc(20)] Unable to move the cache: 拒绝访问。 (0x5)
+[31516:1209/141238.397:ERROR:disk_cache.cc(208)] Unable to create cache
+[31516:1209/141238.397:ERROR:gpu_disk_cache.cc(711)] Gpu Cache Creation failed: -2
+[31516:1209/141238.397:ERROR:disk_cache.cc(208)] Unable to create cache
+[31516:1209/141238.397:ERROR:gpu_disk_cache.cc(711)] Gpu Cache Creation failed: -2
+[31516:1209/141238.398:ERROR:disk_cache.cc(208)] Unable to create cache
+[31516:1209/141238.398:ERROR:gpu_disk_cache.cc(711)] Gpu Cache Creation failed: -2
+Check build parameter mainBundleCompressionType (merge_dep) failed,  compression type(undefined) is invalid for this platform!, and the default value "merge_dep" will be used instead. mainBundleCompressionType (merge_dep) validation failed,  compression type(undefined) is invalid for this platform!, and the default value "merge_dep" will be used instead.
+Warn: [Assets] [RB] Build statistics diagnostic. stage=init reason=device-id type=Error
+    at console.warn (E:\cocos\editor\Creator\3.8.8\resources\app.asar\node_modules\@sentry\core\src\utils-hoist\instrument\console.ts:40:14)
+    at NewConsole.warn (E:\cocos\editor\Creator\3.8.8\resources\app.asar\builtin\asset-db\dist\worker\console.ccc:1:1637)
+    at NewConsole.warn (E:\cocos\editor\Creator\3.8.8\resources\app.asar\builtin\builder\dist\worker\console.ccc:1:2358)
+    at _0x1e4186 (C:\Users\a\.CocosCreator\builtin-extensions\3.8.8\runtime-bridge\build-tracker.cjs:1:5530)
+    at _0x15aec4 (C:\Users\a\.CocosCreator\builtin-extensions\3.8.8\runtime-bridge\build-tracker.cjs:1:9867)
+    at Object._0x47181d [as begin] (C:\Users\a\.CocosCreator\builtin-extensions\3.8.8\runtime-bridge\build-tracker.cjs:1:14342)
+    at _0x244f15 (C:\Users\a\.CocosCreator\builtin-extensions\3.8.8\runtime-bridge\hooks.cjs:29:715)
+    at C:\Users\a\.CocosCreator\builtin-extensions\3.8.8\runtime-bridge\hooks.cjs:29:1127
+    at BuildTask.handleHook (E:\cocos\editor\Creator\3.8.8\resources\app.asar\builtin\builder\dist\worker\builder\index.ccc:1:14160)
+    at BuildTask.runPluginTask (E:\cocos\editor\Creator\3.8.8\resources\app.asar\builtin\builder\dist\worker\builder\manager\task-base.ccc:1:1244)
+    at BuildTask.run (E:\cocos\editor\Creator\3.8.8\resources\app.asar\builtin\builder\dist\worker\builder\index.ccc:1:3631)
+    at build (E:\cocos\editor\Creator\3.8.8\resources\app.asar\builtin\builder\dist\worker\index.ccc:1:4763)
+    at Ipc.<anonymous> (E:\cocos\editor\Creator\3.8.8\resources\app.asar\builtin\builder\dist\worker\msg-util.ccc:1:210)
+2026-12-9 14:12:45 - warn: [RB] Build statistics diagnostic. stage=init reason=device-id type=Error
+
+Warn: [Assets] [RB] Build statistics unconfirmed. Continuing build. build_flow_id=4055104e814f6647789889fffa432255
+    at console.warn (E:\cocos\editor\Creator\3.8.8\resources\app.asar\node_modules\@sentry\core\src\utils-hoist\instrument\console.ts:40:14)
+    at NewConsole.warn (E:\cocos\editor\Creator\3.8.8\resources\app.asar\builtin\asset-db\dist\worker\console.ccc:1:1637)
+    at NewConsole.warn (E:\cocos\editor\Creator\3.8.8\resources\app.asar\builtin\builder\dist\worker\console.ccc:1:2358)
+    at C:\Users\a\.CocosCreator\builtin-extensions\3.8.8\runtime-bridge\build-tracker.cjs:1:18324
+    at processTicksAndRejections (node:internal/process/task_queues:95:5)
+2026-12-9 14:13:00 - warn: [RB] Build statistics unconfirmed. Continuing build. build_flow_id=4055104e814f6647789889fffa432255
+
+[31516:1209/141300.891:ERROR:cache_util_win.cc(20)] Unable to move the cache: 拒绝访问。 (0x5)
+[31516:1209/141300.891:ERROR:cache_util_win.cc(20)] Unable to move the cache: 拒绝访问。 (0x5)
+[31516:1209/141300.891:ERROR:cache_util_win.cc(20)] Unable to move the cache: 拒绝访问。 (0x5)
+[31516:1209/141300.894:ERROR:disk_cache.cc(208)] Unable to create cache
+[31516:1209/141300.894:ERROR:gpu_disk_cache.cc(711)] Gpu Cache Creation failed: -2
+[31516:1209/141300.895:ERROR:disk_cache.cc(208)] Unable to create cache
+[31516:1209/141300.895:ERROR:gpu_disk_cache.cc(711)] Gpu Cache Creation failed: -2
+[31516:1209/141300.895:ERROR:disk_cache.cc(208)] Unable to create cache
+[31516:1209/141300.896:ERROR:gpu_disk_cache.cc(711)] Gpu Cache Creation failed: -2

@@ -1,0 +1,16 @@
+[
+  {
+    audioEnabled: true,
+    maxFrameMs: 266.60000000000036,
+    maxUnlockMs: 18.700000047683716,
+    maxCpuMs: 19.6,
+    slowGl: []
+  },
+  {
+    audioEnabled: false,
+    maxFrameMs: 300,
+    maxUnlockMs: null,
+    maxCpuMs: 21.7,
+    slowGl: []
+  }
+]
